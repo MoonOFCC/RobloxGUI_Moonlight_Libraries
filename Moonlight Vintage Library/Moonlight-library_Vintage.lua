@@ -98,6 +98,18 @@
                     CornerRadius        number   px radius for all corners
                                           (clamped per-instance)
 
+                Animations
+                    TabTransition       string   tab switch effect
+                                          ("Fade", "Drop-In", "Pop", "Focus",
+                                          "Ripple", "None" -- default "Fade")
+                    OuterColorAnimation table    window outer-border animation:
+                                          { ColorSequence=, AnimationType=
+                                            'Wave'|'Heartbeat', Speed=Hz,
+                                            Thickness=px } or false when
+                                          disabled. Imported snapshots
+                                          re-enable it (or disable a
+                                          running one) automatically.
+
             Unknown keys are ignored with a warning.
 
         Window:SetSidebarColor(color) / SetPanelColor / SetPanelLightColor /
@@ -182,7 +194,12 @@
             Tokens carry every serializable theme key (colors, numbers,
             booleans, strings, the font pair, corner radius, tab stroke
             settings and flat background configs such as Rows/Columns/
-            ImageSize/ScaleType). Anything that cannot be represented
+            ImageSize/ScaleType) -- plus the animation settings:
+            TabTransition (the tab switch effect) and
+            OuterColorAnimation (the window outer-border animation:
+            ColorSequence, AnimationType, Speed and Thickness -- or
+            false when idle; importing a token with false stops a
+            running animation). Anything that cannot be represented
             is skipped with a warning.
 
     ANNOUNCEMENTS  (NEW)
@@ -647,6 +664,7 @@ local Description = {
         "      Background BackgroundImage BackgroundImageTransparency",
         "      BackgroundTransparency BackgroundConfig",
         "      Font (Enum.Font | { Regular=, Bold= })  CornerRadius (px)",
+        "      TabTransition OuterColorAnimation",
         "Window:SetSidebarColor(c) SetPanelColor(c) SetPanelLightColor(c)",
         "Window:SetCardColor(c) SetCardHoverColor(c) SetInputColor(c)",
         "Window:SetTabActiveColor(c)",
@@ -2378,6 +2396,22 @@ local function encodeTokenScalar(value)
         return "s:" .. escToken(value)
     elseif typeof(value) == "Vector2" then
         return ("v:%s,%s"):format(tostring(value.X), tostring(value.Y))
+    elseif typeof(value) == "ColorSequence" then
+        -- Keypoints joined with '~': time:r,g,b -- the outer table
+        -- wrapper (h:) escapes everything, so raw chars stay safe.
+        local keypoints = {}
+
+        for _, keypoint in ipairs(value.Keypoints) do
+            local color = keypoint.Value
+            keypoints[#keypoints + 1] = ("%s:%d,%d,%d"):format(
+                tostring(keypoint.Time),
+                clampByte(color.R * 255),
+                clampByte(color.G * 255),
+                clampByte(color.B * 255)
+            )
+        end
+
+        return "q:" .. table.concat(keypoints, "~")
     elseif typeof(value) == "EnumItem" then
         return "e:" .. tostring(value.Name)
     end
@@ -2493,6 +2527,27 @@ local function decodeTokenScalar(tag, val)
         if x and Vector2 then
             return Vector2.new(tonumber(x) or 0, tonumber(y) or 0)
         end
+    elseif tag == "q" then
+        local keypoints = {}
+
+        for point in val:gmatch("[^~]+") do
+            local t, r, g, b = point:match("^(-?[%d.]+):(%d+),(%d+),(%d+)$")
+
+            if not t then
+                return nil
+            end
+
+            keypoints[#keypoints + 1] = ColorSequenceKeypoint.new(
+                clampUnit(tonumber(t) or 0),
+                Color3.fromRGB(clampByte(r), clampByte(g), clampByte(b))
+            )
+        end
+
+        if #keypoints >= 2 and ColorSequence and ColorSequenceKeypoint then
+            return ColorSequence.new(keypoints)
+        end
+
+        return nil
     elseif tag == "e" then
         return decodeEnumNameLoose(val)
     end
@@ -9556,6 +9611,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         MainBackground = true, Sidebar = true, Panel = true, PanelLight = true,
         Card = true, CardHover = true, Input = true,
         TabActiveColor = true, BaseColor = true,
+        TabTransition = true, OuterColorAnimation = true,
         Border = true, BrightBorder = true, Divider = true,
         Secondary = true, ElementStroke = true,
         Text = true, SecondaryText = true, MutedText = true, DarkText = true,
@@ -9841,6 +9897,33 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             self:SetTabActiveColor(themeTable.TabActiveColor)
         end
 
+        -- Tab transition (snapshot-carried animation key)
+        if themeTable.TabTransition ~= nil then
+            if type(themeTable.TabTransition) == "string" then
+                self:SetTabTransition(themeTable.TabTransition)
+            else
+                warn("[MoonLib] TabTransition expects a string like 'Fade'")
+            end
+        end
+
+        -- Outer border animation (snapshot-carried animation key)
+        if themeTable.OuterColorAnimation ~= nil then
+            local outerValue = themeTable.OuterColorAnimation
+
+            if outerValue == false then
+                stopOuterColorAnimation()
+            elseif typeof(outerValue) == "table"
+                and typeof(outerValue.ColorSequence) == "ColorSequence"
+                and type(outerValue.AnimationType) == "string" then
+                self:SetOuterColorAnimation(outerValue.ColorSequence, outerValue.AnimationType, {
+                    Speed = outerValue.Speed,
+                    Thickness = outerValue.Thickness,
+                })
+            else
+                warn("[MoonLib] OuterColorAnimation expects false or { ColorSequence=, AnimationType=, Speed=?, Thickness=? }")
+            end
+        end
+
         -- Accent
         if themeTable.BaseColor ~= nil then
             self:SetMainColor(themeTable.BaseColor)
@@ -9901,6 +9984,16 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             CardHover = Theme.CardHover,
             Input = Theme.Input,
             TabActiveColor = tabActiveColor,
+            TabTransition = tabTransition,
+            -- Always present: false when idle, otherwise
+            -- { ColorSequence=, AnimationType=, Speed=, Thickness= }.
+            -- false makes imports disable a running animation.
+            OuterColorAnimation = outerAnimation.Active and {
+                ColorSequence = outerAnimation.Sequence,
+                AnimationType = outerAnimation.Type,
+                Speed = outerAnimation.Speed,
+                Thickness = outerAnimation.BaseThickness,
+            } or false,
             BaseColor = Theme.Blue,
             BadgeColor = Theme.BadgeColor,
             BadgeTextColor = Theme.BadgeTextColor,
