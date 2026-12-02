@@ -11511,24 +11511,21 @@ local function createWindowImpl(title, windowImage, theme)
         addCorner(consolePanel, 12)
         addStroke(consolePanel, Theme.ElementStroke, 1, 0.25)
 
-        local Header = create("TextButton", {
-            Name = "Header",
+        -- Top bar as two background layers (main-window pattern): a
+        -- rounded top silhouette plus a square fill below it so the
+        -- splice into the body is clean, on any client.
+        local TopStrip = create("Frame", {
+            Name = "TopStrip",
             Parent = consolePanel,
             BackgroundColor3 = Theme.PanelLight,
             BorderSizePixel = 0,
             Size = UDim2.new(1, 0, 0, 46),
-            Text = "",
-            AutoButtonColor = false,
             ZIndex = 901,
         })
-        addCorner(Header, 12)
+        addCorner(TopStrip, 12)
 
-        -- Square off the header's bottom arcs so the top bar matches the
-        -- panel silhouette exactly (same pattern as the main window):
-        -- the header gets rounded corners of its own, and this plain
-        -- PanelLight strip covers the bottom arcs.
         create("Frame", {
-            Name = "TopStripFill",
+            Name = "TopFill",
             Parent = consolePanel,
             BackgroundColor3 = Theme.PanelLight,
             BorderSizePixel = 0,
@@ -11536,6 +11533,27 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(1, 0, 0, 34),
             ZIndex = 901,
         })
+
+        -- Transparent input layer that carries title/count/close and
+        -- the drag handle; renders above both strip layers.
+        local Header = create("TextButton", {
+            Name = "Header",
+            Parent = consolePanel,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 46),
+            Text = "",
+            AutoButtonColor = false,
+            ZIndex = 902,
+        })
+
+        -- Shared drag state for the header (consumed by the drag block).
+        local consoleDrag = {
+            dragging = false,
+            dragStart = nil,
+            startAbs = nil,
+            dragInput = nil,
+        }
 
         create("TextLabel", {
             Name = "Title",
@@ -11581,63 +11599,61 @@ local function createWindowImpl(title, windowImage, theme)
         })
         addCorner(CloseButton, 8)
 
-        -- Drag the menu by its header. Fully independent of the main
-        -- window: the panel lives on the ScreenGui and moves in absolute
-        -- screen coordinates, clamped to the viewport when possible.
-        local consoleDrag = {
-            input = nil,
-            startMouse = nil,
-            startAbs = nil,
-        }
-
+        -- Drag the menu by its header, following the mouse in absolute
+        -- screen coordinates. Same pattern the main window uses: the
+        -- header (a GuiObject) streams MouseMovement InputChanged events,
+        -- which become the tracked drag input for the global listener.
+        -- Independent of the main window (the panel lives on the
+        -- ScreenGui) and clamped to the viewport when possible.
         Header.InputBegan:Connect(function(input)
-            local inputType = input and input.UserInputType
-
-            if inputType == Enum.UserInputType.MouseButton1
-                or inputType == Enum.UserInputType.Touch then
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
                 local abs = consolePanel.AbsolutePosition or Vector2.new(0, 0)
 
-                consoleDrag.input = input
-                consoleDrag.startMouse = input.Position or abs
+                consoleDrag.dragging = true
+                consoleDrag.dragStart = input.Position or abs
                 consoleDrag.startAbs = Vector2.new(abs.X, abs.Y)
+                consoleDrag.dragInput = input
 
-                -- Switch from the initial centered anchor to absolute
-                -- pixels so dragging is numerically stable.
                 consolePanel.AnchorPoint = Vector2.new(0, 0)
                 consolePanel.Position = UDim2.new(0, abs.X, 0, abs.Y)
             end
         end)
 
+        Header.InputChanged:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch then
+                consoleDrag.dragInput = input
+            end
+        end)
+
         connections[#connections + 1] = UserInputService.InputChanged:Connect(function(input)
-            if consoleDrag.input ~= input or not consoleDrag.startMouse then
-                return
-            end
+            if input == consoleDrag.dragInput and consoleDrag.dragging and not destroyed then
+                local delta = (input.Position or Vector2.new(0, 0)) - (consoleDrag.dragStart or Vector2.new(0, 0))
+                local target = consoleDrag.startAbs + delta
 
-            local delta = (input.Position or consoleDrag.startMouse) - consoleDrag.startMouse
-            local target = consoleDrag.startAbs + delta
+                local viewportSize = nil
+                pcall(function()
+                    local cam = workspace.CurrentCamera
+                    if cam then
+                        viewportSize = cam.ViewportSize
+                    end
+                end)
 
-            local viewportSize = nil
-            pcall(function()
-                local cam = workspace.CurrentCamera
-                if cam then
-                    viewportSize = cam.ViewportSize
+                if viewportSize then
+                    target = Vector2.new(
+                        math.clamp(target.X, 0, math.max(0, viewportSize.X - (consolePanel.AbsoluteSize.X or 480))),
+                        math.clamp(target.Y, 0, math.max(0, viewportSize.Y - (consolePanel.AbsoluteSize.Y or 420))))
                 end
-            end)
 
-            if viewportSize then
-                target = Vector2.new(
-                    math.clamp(target.X, 0, math.max(0, viewportSize.X - (consolePanel.AbsoluteSize.X or 480))),
-                    math.clamp(target.Y, 0, math.max(0, viewportSize.Y - (consolePanel.AbsoluteSize.Y or 420))))
+                consolePanel.Position = UDim2.new(0, target.X, 0, target.Y)
             end
-
-            consolePanel.Position = UDim2.new(0, target.X, 0, target.Y)
         end)
 
         connections[#connections + 1] = UserInputService.InputEnded:Connect(function(input)
-            if consoleDrag.input == input then
-                consoleDrag.input = nil
-                consoleDrag.startMouse = nil
-                consoleDrag.startAbs = nil
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                consoleDrag.dragging = false
             end
         end)
 
@@ -11819,6 +11835,7 @@ local function createWindowImpl(title, windowImage, theme)
         end
 
         CloseButton.MouseButton1Click:Connect(function()
+            consoleDrag.dragging = false
             Window:SeparateConsoleMenu(false)
         end)
 
