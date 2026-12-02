@@ -519,6 +519,38 @@
                   swallowed while disabled)
                   :SetBinding(keyOrNil, callCallback?)  alias of :SetKey
                   :Destroy()
+        Tab:CreateColorPicker(text, defaultColor?, callback?, order?, options?)
+            Color3 row: title plus hex readout and a swatch. Clicking
+            either opens a modal HSV picker (saturation/value panel
+            + hue bar). Edits inside the modal stay PENDING: the row,
+            GetValue() and the callback are untouched until Done is
+            pressed, which applies the color and fires callback(color)
+            exactly once. Cancel closes and discards the pending edit.
+            The modal ONLY closes via Done or Cancel (backdrop clicks
+            and Escape do nothing; the × button is hidden).
+            defaultColor may be a Color3 or '#RRGGBB' (set at creation)
+            and :SetValue takes a Color3 or '#RRGGBB' too. Achromatic
+            colors keep the panel's hue (an HSV panel cannot encode
+            hue at zero saturation/value, so it is tracked separately).
+               -> :GetValue()  :SetValue(colorOrHex, callCallback?)
+                  :SetColor(colorOrHex, callCallback?)  alias of :SetValue
+                  :IsEnabled()  :SetEnabled(bool)  (dimmed + ignored
+                  while disabled)
+                  :Destroy()
+        Tab:CreateKeybindRecorder(text, defaultKey?, callback?, order?, options?)
+            Full recorder variant of CreateKeybind. Clicking the chip
+            opens a modal with the candidate key shown big. The next
+            non-modifier KeyCode press sets the candidate (Escape,
+            game-processed keys and bare modifiers are skipped); Save
+            applies it and fires callback(key|nil) once; Clear empties
+            the candidate (Save then unbinds); the × / Escape /
+            Cancel / backdrop discards it. :SetKey applies directly
+            outside the modal.
+               -> :GetKey()  :SetKey(keyOrNil, callCallback?)
+                  :SetBinding(keyOrNil, callCallback?)  alias of :SetKey
+                  :IsEnabled()  :SetEnabled(bool)  (dimmed + ignored
+                  while disabled)
+                  :Destroy()
         Tab:CreateAnnouncement(title, message, state, order?, color?, icon?,
             options?)
         Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?,
@@ -804,6 +836,14 @@ local Description = {
         "   Click chip -> 'Press a key' capture; Escape/click cancels; modifier keys skipped",
         "   -> :GetKey() :SetKey(keyOrNil, callCallback) :IsEnabled() :SetEnabled(bool)",
         "      :SetBinding alias :Destroy()  -- callback(key|nil) on every change",
+        "Tab:CreateColorPicker(text, defaultColor?, callback?, order?, options?)",
+        "   defaultColor = Color3 or '#RRGGBB'; HSV modal; closes via Done/Cancel only",
+        "   -> :GetValue() :SetValue(colorOrHex, callCallback) :SetColor alias",
+        "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(color) once, on Done",
+        "Tab:CreateKeybindRecorder(text, defaultKey?, callback?, order?, options?)",
+        "   Chip -> modal with big capture; Save applies, x/Esc/Cancel discards",
+        "   -> :GetKey() :SetKey(keyOrNil, callCallback) :SetBinding alias",
+        "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(key|nil) on Save",
         "Tab:CreateDropdown(text, options|function, callback, order?, customColor?,",
         "   multiSelect?, elementOptions?) -> :GetValue() :GetIds() :GetSelection() :GetMode()",
         "   :SetOpen(b) :IsOpen() :Clear(callCallback) :SetValue(v, callCallback)",
@@ -2379,6 +2419,90 @@ local function clampUnit(n)
     n = tonumber(n) or 0
     if n < 0 then n = 0 elseif n > 1 then n = 1 end
     return n
+end
+
+-- ===== Color math for the color-picker element =====
+-- Kept local (rather than Color3:ToHSV) so behaviour is identical in
+-- plain Roblox and in test harnesses, and so hue survives s=0 or v=0.
+local function rgbToHsv(r, g, b)
+    local maxc = math.max(r, g, b)
+    local minc = math.min(r, g, b)
+    local d = maxc - minc
+    local h = 0
+
+    if d > 0 then
+        if maxc == r then
+            h = ((g - b) / d) % 6
+        elseif maxc == g then
+            h = (b - r) / d + 2
+        else
+            h = (r - g) / d + 4
+        end
+
+        h = h / 6
+    end
+
+    local s = (maxc > 0) and (d / maxc) or 0
+
+    return h, s, maxc
+end
+
+local function hsvToRgb(h, s, v)
+    h = h % 1
+
+    if h < 0 then
+        h = h + 1
+    end
+
+    s = clampUnit(s)
+    v = clampUnit(v)
+
+    if s == 0 then
+        return v, v, v
+    end
+
+    local i = math.floor(h * 6)
+    local f = h * 6 - i
+    local p = v * (1 - s)
+    local q = v * (1 - f * s)
+    local t = v * (1 - (1 - f) * s)
+    local sector = i % 6
+
+    if sector == 0 then return v, t, p end
+    if sector == 1 then return q, v, p end
+    if sector == 2 then return p, v, t end
+    if sector == 3 then return p, q, v end
+    if sector == 4 then return t, p, v end
+    return v, p, q
+end
+
+local function hsvColor(h, s, v)
+    local r, g, b = hsvToRgb(h, s, v)
+    return Color3.new(r, g, b)
+end
+
+local function colorToHex(color)
+    return string.format("#%02X%02X%02X",
+        clampByte(color.R * 255),
+        clampByte(color.G * 255),
+        clampByte(color.B * 255))
+end
+
+local function hexToColor3(hex)
+    local cleaned = tostring(hex):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^#", "")
+
+    if #cleaned == 3 then
+        cleaned = cleaned:gsub("(%x)", "%1%1")
+    end
+
+    if #cleaned ~= 6 or not cleaned:match("^%x+$") then
+        return nil
+    end
+
+    return Color3.fromRGB(
+        tonumber(cleaned:sub(1, 2), 16),
+        tonumber(cleaned:sub(3, 4), 16),
+        tonumber(cleaned:sub(5, 6), 16))
 end
 
 local function encodeTokenScalar(value)
@@ -5891,6 +6015,158 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return record.Subtitle
         end
 
+        -- ===== Modal shell (shared by the color picker and the keybind recorder) =====
+        -- A dimmed full-window overlay parented to MainFrame with a
+        -- centered panel. Backdrop click, the × button and Escape all
+        -- DISMISS via shell.OnDismiss -- every element wires that to its
+        -- "revert to the state the modal was opened with" logic, so
+        -- closing never silently commits. Shell.Close() alone is what
+        -- the explicit Done/Save buttons call after applying.
+        local function createModalShell(name, titleText, width, height, options)
+            options = options or {}
+            local backdropDismiss = options.BackdropDismiss ~= false
+            local escapeDismiss = options.EscapeDismiss ~= false
+            local showCloseButton = options.CloseButton ~= false
+            local overlay = create("TextButton", {
+                Name = name .. "Overlay",
+                Parent = MainFrame,
+                BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+                BackgroundTransparency = 0.45,
+                BorderSizePixel = 0,
+                Text = "",
+                TextTransparency = 1,
+                AutoButtonColor = false,
+                Size = UDim2.new(1, 0, 1, 0),
+                Visible = false,
+                ZIndex = 120,
+            })
+
+            local panel = create("Frame", {
+                Name = name .. "Panel",
+                Parent = overlay,
+                BackgroundColor3 = Theme.Panel,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 0),
+                Size = UDim2.new(0, width, 0, height),
+                ClipsDescendants = true,
+                ZIndex = 121,
+            })
+            addCorner(panel, 12)
+            addStroke(panel, Theme.ElementStroke, 1, 0.25)
+
+            create("TextLabel", {
+                Name = "Title",
+                Parent = panel,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 10),
+                Size = UDim2.new(1, -64, 0, 26),
+                Font = Enum.Font.GothamBold,
+                Text = titleText,
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 122,
+            })
+
+            local CloseButton = create("TextButton", {
+                Name = "Close",
+                Parent = panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -12, 0, 8),
+                Size = UDim2.new(0, 30, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = "×",
+                TextColor3 = Theme.Text,
+                TextSize = 18,
+                AutoButtonColor = false,
+                ZIndex = 122,
+            })
+            addCorner(CloseButton, 8)
+
+            if not showCloseButton then
+                CloseButton.Visible = false
+            end
+
+            local shell = {
+                Overlay = overlay,
+                Panel = panel,
+                CloseButton = CloseButton,
+                -- Set by the element; takes no arguments.
+                OnDismiss = nil,
+                -- Set by the element; called with (visible: bool) on
+                -- every open/close (used to force-end drags).
+                OnVisibility = nil,
+            }
+            local isOpen = false
+
+            function shell.IsOpen()
+                return isOpen
+            end
+
+            function shell.Open()
+                if isOpen then
+                    return
+                end
+
+                isOpen = true
+                overlay.Visible = true
+
+                if shell.OnVisibility then
+                    pcall(shell.OnVisibility, true)
+                end
+            end
+
+            function shell.Close()
+                if not isOpen then
+                    return
+                end
+
+                isOpen = false
+                overlay.Visible = false
+
+                if shell.OnVisibility then
+                    pcall(shell.OnVisibility, false)
+                end
+            end
+
+            local function dismiss()
+                if shell.OnDismiss then
+                    pcall(shell.OnDismiss)
+                else
+                    shell.Close()
+                end
+            end
+
+            if backdropDismiss then
+                overlay.MouseButton1Click:Connect(dismiss)
+            end
+
+            if showCloseButton then
+                CloseButton.MouseButton1Click:Connect(dismiss)
+            end
+
+            -- One persistent Escape listener per shell, gated on isOpen.
+            if escapeDismiss then
+                UserInputService.InputBegan:Connect(function(input, gameProcessed)
+                    if not isOpen or gameProcessed == true then
+                        return
+                    end
+
+                    local keyCode = input and input.KeyCode
+
+                    if keyCode and tostring(keyCode.Name) == "Escape" then
+                        dismiss()
+                    end
+                end)
+            end
+
+            return shell
+        end
+
         local function finish(instance)
             updateCanvas(Page, PageLayout)
             return instance
@@ -7325,6 +7601,918 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             finish(Row)
 
             return KeybindObject
+        end
+
+        -- ===== Color picker element =====
+        -- A row styled like every other element: title on the left,
+        -- hex readout + swatch on the right. Clicking either opens a
+        -- modal HSV picker (saturation/value panel + hue bar).
+        -- Edits inside the modal stay PENDING: nothing is applied and
+        -- the callback does not fire until Done is pressed (callback
+        -- fires exactly once). Cancel discards the edit and closes.
+        -- The modal ONLY closes via Done or Cancel (backdrop clicks
+        -- and Escape do nothing; the × button is hidden). An SVG
+        -- triangle or hue wheel is impossible without image assets, so the
+        -- picker uses the standard two-axis SV square + hue bar.
+        -- callback receives a Color3.
+        function Tab:CreateColorPicker(text, defaultColor, callback, itemOrder, options)
+            local enabled = true
+            local destroyed = false
+
+            local color = nil
+
+            if typeof(defaultColor) == "Color3" then
+                color = defaultColor
+            elseif type(defaultColor) == "string" then
+                color = hexToColor3(defaultColor)
+
+                if not color then
+                    warn(("[MoonLib] CreateColorPicker defaultColor %q is not a hex color - ignoring"):format(tostring(defaultColor)))
+                end
+            elseif defaultColor ~= nil then
+                warn("[MoonLib] CreateColorPicker defaultColor expects a Color3 (or '#RRGGBB') - ignoring")
+            end
+
+            color = color or Theme.Blue
+
+            -- Tracked HSV so the SV panel keeps its hue when
+            -- saturation or value hits 0 (RGB alone cannot).
+            local hue, sat, val = rgbToHsv(color.R, color.G, color.B)
+            local openHue, openSat, openVal = hue, sat, val
+
+            local Row = create("Frame", {
+                Name = "ColorPicker",
+                Parent = Page,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0,
+                ZIndex = 7,
+            })
+
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+
+            local TitleLabel = create("TextLabel", {
+                Name = "Title",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0),
+                Size = UDim2.new(1, -240, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = tostring(text),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+
+            local HexButton = create("TextButton", {
+                Name = "Hex",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -88, 0.5, 0),
+                Size = UDim2.new(0, 74, 0, 24),
+                Font = Enum.Font.Code,
+                Text = colorToHex(color),
+                TextColor3 = Theme.SecondaryText,
+                TextSize = 14,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+            addCorner(HexButton, 6)
+
+            local Swatch = create("TextButton", {
+                Name = "Swatch",
+                Parent = Row,
+                BackgroundColor3 = color,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0, 68, 0, 26),
+                Text = "",
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+            addCorner(Swatch, 6)
+            addStroke(Swatch, Theme.ElementStroke, 1, 0.2)
+
+            local shell = createModalShell(tostring(text) .. "ColorPicker", tostring(text), 300, 336, {
+                BackdropDismiss = false,
+                EscapeDismiss = false,
+                CloseButton = false,
+            })
+
+            -- ===== Saturation / value panel =====
+            local svFrame = create("Frame", {
+                Name = "SVPanel",
+                Parent = shell.Panel,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 46),
+                Size = UDim2.new(0, 268, 0, 160),
+                ClipsDescendants = true,
+                ZIndex = 123,
+            })
+            addCorner(svFrame, 9)
+
+            local satLayer = create("Frame", {
+                Name = "Saturation",
+                Parent = svFrame,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 1, 0),
+                ZIndex = 123,
+            })
+
+            local satGradient = Instance.new("UIGradient")
+            satGradient.Color = ColorSequence.new(Color3.new(1, 1, 1), hsvColor(hue, 1, 1))
+            satGradient.Rotation = 0
+            satGradient.Parent = satLayer
+
+            local valLayer = create("Frame", {
+                Name = "Value",
+                Parent = svFrame,
+                BackgroundColor3 = Color3.new(0, 0, 0),
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 1, 0),
+                ZIndex = 124,
+            })
+
+            -- Rotation 90 runs the gradient top -> bottom: alpha 1 at
+            -- the top (full value, ramp invisible), alpha 0 at the
+            -- bottom (opaque black, value = 0).
+            pcall(function()
+                local ramp = Instance.new("UIGradient")
+                ramp.Rotation = 90
+                ramp.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(1, 0),
+                })
+                ramp.Parent = valLayer
+            end)
+
+            local svKnob = create("Frame", {
+                Name = "SVKnob",
+                Parent = svFrame,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(sat, 0, 1 - val, 0),
+                Size = UDim2.new(0, 16, 0, 16),
+                ZIndex = 125,
+            })
+            addCorner(svKnob, 16)
+            addStroke(svKnob, Color3.fromRGB(30, 30, 30), 2, 0.1)
+
+            -- ===== Hue bar =====
+            local hueFrame = create("Frame", {
+                Name = "HueBar",
+                Parent = shell.Panel,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 216),
+                Size = UDim2.new(0, 268, 0, 24),
+                ClipsDescendants = false,
+                ZIndex = 123,
+            })
+            addCorner(hueFrame, 10)
+
+            pcall(function()
+                local rainbow = Instance.new("UIGradient")
+                rainbow.Rotation = 0
+                rainbow.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+                    ColorSequenceKeypoint.new(1 / 6, Color3.fromRGB(255, 255, 0)),
+                    ColorSequenceKeypoint.new(2 / 6, Color3.fromRGB(0, 255, 0)),
+                    ColorSequenceKeypoint.new(3 / 6, Color3.fromRGB(0, 255, 255)),
+                    ColorSequenceKeypoint.new(4 / 6, Color3.fromRGB(0, 0, 255)),
+                    ColorSequenceKeypoint.new(5 / 6, Color3.fromRGB(255, 0, 255)),
+                    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+                })
+                rainbow.Parent = hueFrame
+            end)
+
+            local hueKnob = create("Frame", {
+                Name = "HueKnob",
+                Parent = hueFrame,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(hue, 0, 0.5, 0),
+                Size = UDim2.new(0, 12, 0, 24),
+                ZIndex = 124,
+            })
+            addCorner(hueKnob, 4)
+            addStroke(hueKnob, Color3.fromRGB(30, 30, 30), 2, 0.1)
+
+            -- ===== Preview + readouts =====
+            local preview = create("Frame", {
+                Name = "Preview",
+                Parent = shell.Panel,
+                BackgroundColor3 = color,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 248),
+                Size = UDim2.new(0, 44, 0, 30),
+                ZIndex = 123,
+            })
+            addCorner(preview, 6)
+            addStroke(preview, Theme.ElementStroke, 1, 0.2)
+
+            local hexLabel = create("TextLabel", {
+                Name = "HexLabel",
+                Parent = shell.Panel,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 248),
+                Size = UDim2.new(0, 96, 0, 30),
+                Font = Enum.Font.Code,
+                Text = colorToHex(color),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                ZIndex = 123,
+            })
+
+            local rgbLabel = create("TextLabel", {
+                Name = "RGBLabel",
+                Parent = shell.Panel,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 160, 0, 248),
+                Size = UDim2.new(0, 124, 0, 30),
+                Font = Enum.Font.Gotham,
+                Text = "",
+                TextColor3 = Theme.MutedText,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                ZIndex = 123,
+            })
+
+            local cancelButton = create("TextButton", {
+                Name = "Cancel",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 288),
+                Size = UDim2.new(0, 120, 0, 34),
+                Font = Enum.Font.GothamBold,
+                Text = "Cancel",
+                TextColor3 = Theme.Text,
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(cancelButton, 8)
+
+            local doneButton = create("TextButton", {
+                Name = "Done",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.Secondary,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -16, 0, 288),
+                Size = UDim2.new(0, 120, 0, 34),
+                Font = Enum.Font.GothamBold,
+                Text = "Done",
+                TextColor3 = textColorFor(Theme.Secondary),
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(doneButton, 8)
+
+            local function render()
+                local working = hsvColor(hue, sat, val)
+
+                preview.BackgroundColor3 = working
+                Swatch.BackgroundColor3 = color
+                HexButton.Text = colorToHex(color)
+                hexLabel.Text = colorToHex(working)
+                rgbLabel.Text = ("%d, %d, %d"):format(
+                    clampByte(working.R * 255),
+                    clampByte(working.G * 255),
+                    clampByte(working.B * 255))
+
+                pcall(function()
+                    satGradient.Color = ColorSequence.new(Color3.new(1, 1, 1), hsvColor(hue, 1, 1))
+                end)
+
+                svKnob.Position = UDim2.new(sat, 0, 1 - val, 0)
+                hueKnob.Position = UDim2.new(hue, 0, 0.5, 0)
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                HexButton.TextColor3 = enabled and Theme.SecondaryText or Theme.Border
+                Swatch.BackgroundTransparency = enabled and 0 or 0.45
+            end
+
+            local function svInputToValues(input)
+                local pos = input and input.Position
+
+                if not pos then
+                    return
+                end
+
+                local absPos = svFrame.AbsolutePosition
+                local size = svFrame.AbsoluteSize
+
+                if size.X > 0 and size.Y > 0 then
+                    sat = clampUnit((pos.X - absPos.X) / size.X)
+                    val = clampUnit(1 - (pos.Y - absPos.Y) / size.Y)
+                end
+            end
+
+            local function hueInputToValue(input)
+                local pos = input and input.Position
+
+                if not pos then
+                    return
+                end
+
+                local absPos = hueFrame.AbsolutePosition
+                local size = hueFrame.AbsoluteSize
+
+                if size.X > 0 then
+                    hue = clampUnit((pos.X - absPos.X) / size.X)
+                end
+            end
+
+            local dragging = nil -- "sv" | "hue" | nil
+            local dragMoveConn, dragEndConn = nil, nil
+
+            local function stopDragging()
+                dragging = nil
+
+                if dragMoveConn then
+                    pcall(function() dragMoveConn:Disconnect() end)
+                    dragMoveConn = nil
+                end
+
+                if dragEndConn then
+                    pcall(function() dragEndConn:Disconnect() end)
+                    dragEndConn = nil
+                end
+            end
+
+            local function startDragging(kind)
+                stopDragging()
+                dragging = kind
+
+                dragMoveConn = UserInputService.InputChanged:Connect(function(input)
+                    if dragging == "sv" then
+                        svInputToValues(input)
+                        render()
+                    elseif dragging == "hue" then
+                        hueInputToValue(input)
+                        render()
+                    end
+                end)
+
+                dragEndConn = UserInputService.InputEnded:Connect(function()
+                    stopDragging()
+                end)
+            end
+
+            local function isPrimaryPress(input)
+                local inputType = input and input.UserInputType
+
+                return inputType == nil
+                    or inputType == Enum.UserInputType.MouseButton1
+                    or inputType == Enum.UserInputType.Touch
+            end
+
+            svFrame.InputBegan:Connect(function(input, gameProcessed)
+                if not enabled or destroyed or gameProcessed == true or not isPrimaryPress(input) then
+                    return
+                end
+
+                svInputToValues(input)
+                startDragging("sv")
+                render()
+            end)
+
+            hueFrame.InputBegan:Connect(function(input, gameProcessed)
+                if not enabled or destroyed or gameProcessed == true or not isPrimaryPress(input) then
+                    return
+                end
+
+                hueInputToValue(input)
+                startDragging("hue")
+                render()
+            end)
+
+            shell.OnVisibility = function(visible)
+                if not visible then
+                    stopDragging()
+                end
+            end
+
+            shell.OnDismiss = function()
+                -- Cancel: drop the pending edits. The committed color
+                -- was never touched, so nothing to restore and no
+                -- callback to fire.
+                hue, sat, val = openHue, openSat, openVal
+                stopDragging()
+                render()
+                shell.Close()
+            end
+
+            doneButton.MouseButton1Click:Connect(function()
+                stopDragging()
+                color = hsvColor(hue, sat, val)
+                render()
+                shell.Close()
+
+                if callback then
+                    pcall(callback, color)
+                end
+            end)
+
+            cancelButton.MouseButton1Click:Connect(function()
+                shell.OnDismiss()
+            end)
+
+            local function openModal()
+                if not enabled or destroyed then
+                    return
+                end
+
+                openHue, openSat, openVal = hue, sat, val
+                shell.Open()
+            end
+
+            Swatch.MouseButton1Click:Connect(openModal)
+            HexButton.MouseButton1Click:Connect(openModal)
+
+            local hoverSwatch = trackHover(Swatch, function(hovered)
+                if not enabled then
+                    return
+                end
+
+                Swatch.BackgroundTransparency = hovered and 0.15 or 0
+            end)
+
+            Swatch.MouseEnter:Connect(function()
+                hoverSwatch.hovered = true
+            end)
+
+            Swatch.MouseLeave:Connect(function()
+                hoverSwatch.hovered = false
+            end)
+
+            local ColorPickerObject = {
+                Frame = Row,
+            }
+
+            function ColorPickerObject:GetValue()
+                return color
+            end
+
+            function ColorPickerObject:SetValue(newColor, callCallback)
+                local parsed = nil
+
+                if typeof(newColor) == "Color3" then
+                    parsed = newColor
+                elseif type(newColor) == "string" then
+                    parsed = hexToColor3(newColor)
+
+                    if not parsed then
+                        warn(("[MoonLib] ColorPicker SetValue: %q is not a hex color"):format(newColor))
+                        return false
+                    end
+                else
+                    warn("[MoonLib] ColorPicker SetValue expects a Color3 or '#RRGGBB' hex string")
+                    return false
+                end
+
+                local h2, s2, v2 = rgbToHsv(parsed.R, parsed.G, parsed.B)
+
+                -- Achromatic colors carry no hue; keep the panel's
+                -- hue so it does not snap to red.
+                if s2 > 0 and v2 > 0 then
+                    hue = h2
+                end
+
+                sat, val = s2, v2
+                color = parsed
+                render()
+
+                if callCallback and callback then
+                    pcall(callback, color)
+                end
+
+                return true
+            end
+
+            function ColorPickerObject:SetColor(newColor, callCallback)
+                return self:SetValue(newColor, callCallback)
+            end
+
+            function ColorPickerObject:IsEnabled()
+                return enabled
+            end
+
+            function ColorPickerObject:SetEnabled(value)
+                enabled = value == true
+                render()
+                return enabled
+            end
+
+            function ColorPickerObject:Destroy()
+                destroyed = true
+                stopDragging()
+
+                pcall(function()
+                    if self._tooltip then
+                        self._tooltip:Destroy()
+                    end
+                end)
+
+                pcall(function()
+                    shell.Overlay:Destroy()
+                end)
+
+                Row:Destroy()
+                return true
+            end
+
+            attachElementOptions(ColorPickerObject, Row, Swatch, { Swatch, HexButton }, options)
+
+            render()
+            finish(Row)
+
+            return ColorPickerObject
+        end
+
+        -- ===== Keybind recorder element =====
+        -- The full recorder variant of CreateKeybind. The chip opens a
+        -- centered modal showing the candidate key big. The next
+        -- non-modifier KeyCode press becomes the candidate (NOT applied
+        -- yet); Save applies it and fires callback(key|nil) once, the
+        -- × / Escape / Cancel / backdrop discards it, Clear empties it
+        -- (Save then unbinds). SetKey applies directly outside the
+        -- modal, exactly like CreateKeybind.
+        function Tab:CreateKeybindRecorder(text, defaultKey, callback, itemOrder, options)
+            local key = nil
+            local candidate = nil
+            local enabled = true
+            local destroyed = false
+
+            local MODIFIER_KEYS = {
+                LeftControl = true, RightControl = true,
+                LeftShift = true, RightShift = true,
+                LeftAlt = true, RightAlt = true,
+            }
+
+            local function isValidKeyCode(value)
+                return typeof(value) == "EnumItem" and value.EnumType == Enum.KeyCode
+            end
+
+            local function isModifier(keyCode)
+                return MODIFIER_KEYS[tostring(keyCode and keyCode.Name or "")] == true
+            end
+
+            if isValidKeyCode(defaultKey) then
+                key = defaultKey
+            elseif defaultKey ~= nil then
+                warn("[MoonLib] CreateKeybindRecorder defaultKey expects an Enum.KeyCode - ignoring")
+            end
+
+            local Row = create("Frame", {
+                Name = "KeybindRecorder",
+                Parent = Page,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0,
+                ZIndex = 7,
+            })
+
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+
+            local TitleLabel = create("TextLabel", {
+                Name = "Title",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0),
+                Size = UDim2.new(1, -190, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = tostring(text),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+
+            local UnbindButton = create("TextButton", {
+                Name = "Unbind",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -124, 0.5, 0),
+                Size = UDim2.new(0, 26, 0, 26),
+                Font = Enum.Font.GothamBold,
+                Text = "×",
+                TextColor3 = Theme.MutedText,
+                TextSize = 17,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+
+            local BindButton = create("TextButton", {
+                Name = "Bind",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0, 104, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = key and tostring(key.Name) or "Unbound",
+                TextColor3 = Theme.Text,
+                TextSize = 12,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+
+            addCorner(BindButton, 7)
+            addStroke(BindButton, Theme.ElementStroke, 1, 0.35)
+
+            local shell = createModalShell(tostring(text) .. "KeybindRecorder", tostring(text) .. " - Record keybind", 300, 252)
+
+            local bigKey = create("Frame", {
+                Name = "BigKey",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0),
+                Position = UDim2.new(0.5, 0, 0, 46),
+                Size = UDim2.new(0, 128, 0, 110),
+                ZIndex = 123,
+            })
+            addCorner(bigKey, 14)
+            addStroke(bigKey, Theme.ElementStroke, 1, 0.25)
+
+            local bigKeyLabel = create("TextLabel", {
+                Name = "BigKeyLabel",
+                Parent = bigKey,
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = key and tostring(key.Name) or "—",
+                TextColor3 = key and Theme.Text or Theme.MutedText,
+                TextSize = 38,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                TextYAlignment = Enum.TextYAlignment.Center,
+                ZIndex = 124,
+            })
+
+            local hintLabel = create("TextLabel", {
+                Name = "Hint",
+                Parent = shell.Panel,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 160),
+                Size = UDim2.new(1, -32, 0, 18),
+                Font = Enum.Font.Gotham,
+                Text = "Press any key - Escape cancels",
+                TextColor3 = Theme.MutedText,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                ZIndex = 123,
+            })
+
+            local clearButton = create("TextButton", {
+                Name = "Clear",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 204),
+                Size = UDim2.new(0, 80, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = "Clear",
+                TextColor3 = Theme.MutedText,
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(clearButton, 8)
+
+            local cancelButton = create("TextButton", {
+                Name = "Cancel",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 108, 0, 204),
+                Size = UDim2.new(0, 84, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = "Cancel",
+                TextColor3 = Theme.Text,
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(cancelButton, 8)
+
+            local saveButton = create("TextButton", {
+                Name = "Save",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.Secondary,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -16, 0, 204),
+                Size = UDim2.new(0, 80, 0, 32),
+                Font = Enum.Font.GothamBold,
+                Text = "Save",
+                TextColor3 = textColorFor(Theme.Secondary),
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(saveButton, 8)
+
+            local bindHover = trackHover(BindButton, function(hovered)
+                BindButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+            end)
+
+            BindButton.MouseEnter:Connect(function()
+                bindHover.hovered = true
+                makeTween(BindButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) })
+            end)
+            BindButton.MouseLeave:Connect(function()
+                bindHover.hovered = false
+                makeTween(BindButton, 0.12, { BackgroundColor3 = Theme.PanelLight })
+            end)
+
+            local unbindHover = trackHover(UnbindButton, function(hovered)
+                UnbindButton.TextColor3 = hovered and Theme.Text or Theme.MutedText
+            end)
+
+            UnbindButton.MouseEnter:Connect(function()
+                unbindHover.hovered = true
+                UnbindButton.TextColor3 = Theme.Text
+            end)
+            UnbindButton.MouseLeave:Connect(function()
+                unbindHover.hovered = false
+                UnbindButton.TextColor3 = Theme.MutedText
+            end)
+
+            local function render()
+                BindButton.Text = key and tostring(key.Name) or "Unbound"
+                BindButton.BackgroundTransparency = enabled and 0 or 0.45
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                UnbindButton.TextColor3 = enabled and Theme.MutedText or Theme.Border
+                bigKeyLabel.Text = candidate and tostring(candidate.Name) or "—"
+                bigKeyLabel.TextColor3 = candidate and Theme.Text or Theme.MutedText
+            end
+
+            local function openModal()
+                if not enabled or destroyed then
+                    return
+                end
+
+                candidate = key
+                render()
+                shell.Open()
+            end
+
+            shell.OnDismiss = function()
+                -- Backdrop / × / Escape / Cancel: drop the candidate;
+                -- the applied binding was never touched.
+                candidate = nil
+                render()
+                shell.Close()
+            end
+
+            cancelButton.MouseButton1Click:Connect(function()
+                shell.OnDismiss()
+            end)
+
+            clearButton.MouseButton1Click:Connect(function()
+                candidate = nil
+                render()
+            end)
+
+            saveButton.MouseButton1Click:Connect(function()
+                key = candidate
+                candidate = nil
+                render()
+                shell.Close()
+
+                if callback then
+                    pcall(callback, key)
+                end
+            end)
+
+            BindButton.MouseButton1Click:Connect(openModal)
+
+            UnbindButton.MouseButton1Click:Connect(function()
+                if not enabled then
+                    return
+                end
+
+                key = nil
+                render()
+
+                if callback then
+                    pcall(callback, nil)
+                end
+            end)
+
+            -- Capture while the modal is open. The shell owns Escape
+            -- (discards and closes); everything else binds a candidate.
+            UserInputService.InputBegan:Connect(function(input, gameProcessed)
+                if not shell.IsOpen() or destroyed or gameProcessed == true then
+                    return
+                end
+
+                local keyCode = input and input.KeyCode
+
+                if not isValidKeyCode(keyCode) then
+                    return
+                end
+
+                if tostring(keyCode.Name) == "Escape" then
+                    return
+                end
+
+                if isModifier(keyCode) then
+                    -- Keep waiting; a bare modifier is never a bind.
+                    return
+                end
+
+                candidate = keyCode
+                render()
+            end)
+
+            local KeybindRecorderObject = {
+                Frame = Row,
+            }
+
+            function KeybindRecorderObject:GetKey()
+                return key
+            end
+
+            function KeybindRecorderObject:SetKey(newKey, callCallback)
+                if newKey ~= nil and not isValidKeyCode(newKey) then
+                    warn("[MoonLib] KeybindRecorder SetKey expects an Enum.KeyCode value or nil")
+                    return false
+                end
+
+                key = newKey
+
+                if shell.IsOpen() then
+                    candidate = newKey
+                end
+
+                render()
+
+                if callCallback and callback then
+                    pcall(callback, key)
+                end
+
+                return true
+            end
+
+            function KeybindRecorderObject:SetBinding(newKey, callCallback)
+                return self:SetKey(newKey, callCallback)
+            end
+
+            function KeybindRecorderObject:IsEnabled()
+                return enabled
+            end
+
+            function KeybindRecorderObject:SetEnabled(value)
+                enabled = value == true
+                render()
+                return enabled
+            end
+
+            function KeybindRecorderObject:Destroy()
+                destroyed = true
+
+                pcall(function()
+                    if self._tooltip then
+                        self._tooltip:Destroy()
+                    end
+                end)
+
+                pcall(function()
+                    shell.Overlay:Destroy()
+                end)
+
+                Row:Destroy()
+                return true
+            end
+
+            attachElementOptions(KeybindRecorderObject, Row, BindButton, { BindButton, UnbindButton }, options)
+
+            render()
+            finish(Row)
+
+            return KeybindRecorderObject
         end
 
         function Tab:CreateDropdown(text, options, callback, itemOrder, customColor, multiSelect, optionsTable)
