@@ -8787,7 +8787,7 @@ local function createWindowImpl(title, windowImage, theme)
                 Parent = Row,
                 BackgroundTransparency = 1,
                 Position = UDim2.new(0, 16, 0, 0),
-                Size = UDim2.new(1, -224, 1, 0),
+                Size = UDim2.new(1, -196, 1, 0),
                 Font = Enum.Font.GothamBold,
                 Text = tostring(text),
                 TextColor3 = Theme.Text,
@@ -8803,7 +8803,7 @@ local function createWindowImpl(title, windowImage, theme)
                 BackgroundColor3 = Theme.PanelLight,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -160, 0.5, 0),
+                Position = UDim2.new(1, -140, 0.5, 0),
                 Size = UDim2.new(0, 30, 0, 30),
                 Font = Enum.Font.GothamBold,
                 Text = "−",
@@ -8820,8 +8820,8 @@ local function createWindowImpl(title, windowImage, theme)
                 BackgroundColor3 = Theme.PanelLight,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
-                Position = UDim2.new(1, -86, 0.5, 0),
-                Size = UDim2.new(0, 66, 0, 30),
+                Position = UDim2.new(1, -48, 0.5, 0),
+                Size = UDim2.new(0, 86, 0, 30),
                 Font = Enum.Font.Code,
                 Text = formatValue(value),
                 TextColor3 = Theme.Text,
@@ -9046,8 +9046,8 @@ local function createWindowImpl(title, windowImage, theme)
                 Size = UDim2.new(0.52, -56, 0, 30),
                 Font = Enum.Font.Code,
                 Text = resolveValue(),
-                TextColor3 = Theme.SecondaryText,
-                TextSize = 12,
+                TextColor3 = Theme.Text,
+                TextSize = 13,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
                 AutoButtonColor = false,
@@ -9070,11 +9070,11 @@ local function createWindowImpl(title, windowImage, theme)
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -12, 0.5, 0),
-                Size = UDim2.new(0, 62, 0, 30),
+                Size = UDim2.new(0, 68, 0, 30),
                 Font = Enum.Font.GothamBold,
                 Text = "COPY",
                 TextColor3 = Theme.Text,
-                TextSize = 11,
+                TextSize = 13,
                 AutoButtonColor = false,
                 ZIndex = 8,
             })
@@ -11521,6 +11521,21 @@ local function createWindowImpl(title, windowImage, theme)
             AutoButtonColor = false,
             ZIndex = 901,
         })
+        addCorner(Header, 12)
+
+        -- Square off the header's bottom arcs so the top bar matches the
+        -- panel silhouette exactly (same pattern as the main window):
+        -- the header gets rounded corners of its own, and this plain
+        -- PanelLight strip covers the bottom arcs.
+        create("Frame", {
+            Name = "TopStripFill",
+            Parent = consolePanel,
+            BackgroundColor3 = Theme.PanelLight,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 0, 0, 12),
+            Size = UDim2.new(1, 0, 0, 34),
+            ZIndex = 901,
+        })
 
         create("TextLabel", {
             Name = "Title",
@@ -11566,33 +11581,63 @@ local function createWindowImpl(title, windowImage, theme)
         })
         addCorner(CloseButton, 8)
 
-        -- Drag the menu by its header.
-        local dragInput = nil
-        local dragStart = nil
-        local panelStart = Vector2.new(0, 0)
+        -- Drag the menu by its header. Fully independent of the main
+        -- window: the panel lives on the ScreenGui and moves in absolute
+        -- screen coordinates, clamped to the viewport when possible.
+        local consoleDrag = {
+            input = nil,
+            startMouse = nil,
+            startAbs = nil,
+        }
 
         Header.InputBegan:Connect(function(input)
             local inputType = input and input.UserInputType
 
             if inputType == Enum.UserInputType.MouseButton1
                 or inputType == Enum.UserInputType.Touch then
-                dragInput = input
-                dragStart = input.Position
-                panelStart = Vector2.new(consolePanel.Position.X.Offset, consolePanel.Position.Y.Offset)
+                local abs = consolePanel.AbsolutePosition or Vector2.new(0, 0)
+
+                consoleDrag.input = input
+                consoleDrag.startMouse = input.Position or abs
+                consoleDrag.startAbs = Vector2.new(abs.X, abs.Y)
+
+                -- Switch from the initial centered anchor to absolute
+                -- pixels so dragging is numerically stable.
+                consolePanel.AnchorPoint = Vector2.new(0, 0)
+                consolePanel.Position = UDim2.new(0, abs.X, 0, abs.Y)
             end
         end)
 
-        UserInputService.InputChanged:Connect(function(input)
-            if dragInput and input == dragInput and dragStart then
-                local delta = input.Position - dragStart
-                consolePanel.Position = UDim2.new(0.5, panelStart.X + delta.X, 0.5, panelStart.Y + delta.Y)
+        connections[#connections + 1] = UserInputService.InputChanged:Connect(function(input)
+            if consoleDrag.input ~= input or not consoleDrag.startMouse then
+                return
             end
+
+            local delta = (input.Position or consoleDrag.startMouse) - consoleDrag.startMouse
+            local target = consoleDrag.startAbs + delta
+
+            local viewportSize = nil
+            pcall(function()
+                local cam = workspace.CurrentCamera
+                if cam then
+                    viewportSize = cam.ViewportSize
+                end
+            end)
+
+            if viewportSize then
+                target = Vector2.new(
+                    math.clamp(target.X, 0, math.max(0, viewportSize.X - (consolePanel.AbsoluteSize.X or 480))),
+                    math.clamp(target.Y, 0, math.max(0, viewportSize.Y - (consolePanel.AbsoluteSize.Y or 420))))
+            end
+
+            consolePanel.Position = UDim2.new(0, target.X, 0, target.Y)
         end)
 
-        UserInputService.InputEnded:Connect(function(input)
-            if input == dragInput then
-                dragInput = nil
-                dragStart = nil
+        connections[#connections + 1] = UserInputService.InputEnded:Connect(function(input)
+            if consoleDrag.input == input then
+                consoleDrag.input = nil
+                consoleDrag.startMouse = nil
+                consoleDrag.startAbs = nil
             end
         end)
 
