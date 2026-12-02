@@ -21,6 +21,14 @@
     etc. on the returned handle), and MoonLib:CopyToClipboard (the
     library's own executor-safe clipboard helpers).
 
+    2.35: error boundary (MoonLib:CreateWindow fails -> nil + a visible
+    fallback panel; every Tab:Create* factory is pcall-guarded ->
+    AnnounceError + nil instead of a dead script), NumberInput stepper
+    (Tab:CreateNumberInput), copyable readout (Tab:CreateCopyButton),
+    gradient editor (Tab:CreateGradientPicker — pinned end stops), and
+    the separate console menu (Window:SeparateConsoleMenu(true) — x
+    button only hides it, log persists, 300-entry cap).
+
     Announcements: Window:SetAnnounceBaseColor(true) forces every
     notification (all five states) to follow BaseColor instead of the
     type's defined color (default false). Window:SetAnnounceCustomIcon
@@ -831,6 +839,46 @@ Themes:CreateButton("ThemeImportRevert() - roll it back now", function()
         Window:AnnounceWarn("Nothing is being previewed.", "Themes", 4)
     end
 end, nil, 76)
+
+-- =====================================================
+--  2.35 TAB — NumberInput / CopyButton / GradientPicker / Console
+-- =====================================================
+local Latest = Window:CreateTab("New", nil, 6)
+Latest:SetSubtitle("The 2.35 batch")
+
+Latest:CreateHeader("NEW IN 2.35", "NumberInput / CopyButton / GradientPicker", 1)
+
+Latest:CreateNumberInput("Health pack size", 25, function(v)
+    print("[MoonLib demo] health pack size:", v)
+end, 2, { Min = 1, Max = 100, Step = 5, Unit = "hp" })
+
+Latest:CreateNumberInput("Playback speed", 1, function(v)
+    print("[MoonLib demo] playback speed:", v)
+end, 3, { Min = 0.25, Max = 4, Step = 0.25, Decimals = 2 })
+
+Latest:CreateCopyButton("Server ID (literal)", "401-399-8821", function(text, ok)
+    print("[MoonLib demo] copied:", text, "->", ok)
+end, 4)
+
+-- Function values are resolved fresh at copy time (handy for tokens):
+Latest:CreateCopyButton("Copy timestamp", function()
+    return tostring(os.time())
+end, nil, 5)
+
+Latest:CreateGradientPicker("Trail gradient",
+    ColorSequence.new(Color3.fromRGB(255, 170, 0), Color3.fromRGB(120, 70, 255)),
+    function(sequence)
+        print("[MoonLib demo] gradient committed:", sequence)
+    end,
+    6)
+
+Latest:CreateButton("Open console menu (x hides; log persists)", function()
+    Window:SeparateConsoleMenu(true)
+end, nil, 7)
+
+-- 2.35 error boundary in one line: if MoonLib:CreateWindow fails it
+-- returns nil and shows its own fallback panel (a script that still
+-- runs is a script that can recover). Element factories never throw.
 
 -- =====================================================
 --  LOGS TAB — cross-tab progress rows land here
