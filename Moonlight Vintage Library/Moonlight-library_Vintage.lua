@@ -11547,11 +11547,25 @@ local function createWindowImpl(title, windowImage, theme)
             ZIndex = 902,
         })
 
+        -- Roblox input Position values are Vector3 for mouse input;
+        -- ScreenGui space is 2D, so normalize once here.
+        local function inputPosition2D(pos)
+            if typeof(pos) == "Vector2" then
+                return pos
+            end
+
+            if typeof(pos) == "Vector3" then
+                return Vector2.new(pos.X, pos.Y)
+            end
+
+            return Vector2.new(0, 0)
+        end
+
         -- Shared drag state for the header (consumed by the drag block).
         local consoleDrag = {
             dragging = false,
             dragStart = nil,
-            startAbs = nil,
+            startPosition = nil,
             dragInput = nil,
         }
 
@@ -11599,24 +11613,21 @@ local function createWindowImpl(title, windowImage, theme)
         })
         addCorner(CloseButton, 8)
 
-        -- Drag the menu by its header, following the mouse in absolute
-        -- screen coordinates. Same pattern the main window uses: the
-        -- header (a GuiObject) streams MouseMovement InputChanged events,
-        -- which become the tracked drag input for the global listener.
-        -- Independent of the main window (the panel lives on the
-        -- ScreenGui) and clamped to the viewport when possible.
+        -- Drag the menu by its header. Identical mechanics to the main
+        -- window drag (proven working): the Panel keeps its 0.5/0.5
+        -- anchor and central position, and the drag only re-offsets it --
+        -- no anchor switching, no absolute-pixel teleports, no
+        -- coordinate-space mixing. The header (a GuiObject) streams
+        -- MouseMovement InputChanged events, which become the tracked
+        -- drag input for the global listener. The panel lives on the
+        -- ScreenGui, fully independent of the main window.
         Header.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
-                local abs = consolePanel.AbsolutePosition or Vector2.new(0, 0)
-
                 consoleDrag.dragging = true
-                consoleDrag.dragStart = input.Position or abs
-                consoleDrag.startAbs = Vector2.new(abs.X, abs.Y)
+                consoleDrag.dragStart = inputPosition2D(input.Position)
+                consoleDrag.startPosition = consolePanel.Position
                 consoleDrag.dragInput = input
-
-                consolePanel.AnchorPoint = Vector2.new(0, 0)
-                consolePanel.Position = UDim2.new(0, abs.X, 0, abs.Y)
             end
         end)
 
@@ -11629,24 +11640,14 @@ local function createWindowImpl(title, windowImage, theme)
 
         connections[#connections + 1] = UserInputService.InputChanged:Connect(function(input)
             if input == consoleDrag.dragInput and consoleDrag.dragging and not destroyed then
-                local delta = (input.Position or Vector2.new(0, 0)) - (consoleDrag.dragStart or Vector2.new(0, 0))
-                local target = consoleDrag.startAbs + delta
+                local delta = inputPosition2D(input.Position) - (consoleDrag.dragStart or Vector2.new(0, 0))
+                local base = consoleDrag.startPosition or consolePanel.Position
 
-                local viewportSize = nil
-                pcall(function()
-                    local cam = workspace.CurrentCamera
-                    if cam then
-                        viewportSize = cam.ViewportSize
-                    end
-                end)
-
-                if viewportSize then
-                    target = Vector2.new(
-                        math.clamp(target.X, 0, math.max(0, viewportSize.X - (consolePanel.AbsoluteSize.X or 480))),
-                        math.clamp(target.Y, 0, math.max(0, viewportSize.Y - (consolePanel.AbsoluteSize.Y or 420))))
-                end
-
-                consolePanel.Position = UDim2.new(0, target.X, 0, target.Y)
+                consolePanel.Position = UDim2.new(
+                    base.X.Scale,
+                    base.X.Offset + delta.X,
+                    base.Y.Scale,
+                    base.Y.Offset + delta.Y)
             end
         end)
 
