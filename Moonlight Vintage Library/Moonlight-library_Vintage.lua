@@ -55,6 +55,8 @@
 
                 Accent
                     BaseColor           Color3   accent (BlueLight/BlueDark derived)
+                    BadgeColor          Color3   sidebar badge fill (defaults to the accent)
+                    BadgeTextColor      Color3   badge number/pill text
 
                 Tabs (sidebar buttons)
                     TabsStrokeColor         Color3   stroke color of tab buttons
@@ -102,7 +104,8 @@
         SetCardColor / SetCardHoverColor / SetInputColor / SetTabActiveColor /
         SetTextColor / SetSecondaryTextColor / SetMutedTextColor / SetDarkTextColor /
         SetBorderColor / SetBrightBorderColor / SetDividerColor /
-        SetSecondaryColor / SetElementStrokeColor
+        SetSecondaryColor / SetElementStrokeColor /
+        SetBadgeColor / SetBadgeTextColor
 
             Individual one-key setters. Each changes exactly one thing.
             Divider tints the small separator lines (sidebar/content,
@@ -147,23 +150,34 @@
             Packs the window's theme into one short one-line ASCII
             string (safe to paste into chats, config files, anywhere).
 
-        Window:ThemeImport(token, name?)
+        Window:ThemeImport(token, name?, opts?)
             Applies a token produced by ThemeExport. Same partial-theme
             rules as SetTheme: only the keys present in the token change,
             unknown keys are skipped, and an invalid token returns false
             (with a warning). Pass an optional `name` to also register
             the imported theme, so it can be re-applied later.
 
+            Pass opts = { preview = seconds } for preview-then-commit:
+            the theme applies immediately but reverts itself after
+            `seconds` unless you call Window:ThemeImportConfirm()
+            in time (or Window:ThemeImportRevert() to roll it back
+            yourself). Without opts.preview it is a plain switch —
+            no rollback.
+
             Example — sharing a theme between two machines:
 
                 local token = Window:ThemeExport()   -- machine A
-                setclipboard(token)                  -- executor clipboard
-                                                     -- (or print(token))
+                MoonLib:CopyToClipboard(token)       -- pcall'd internally;
+                                                     -- false on failure (or print(token))
 
                 Window:ThemeImport(tokenString)               -- machine B: apply now
                 Window:ThemeImport(tokenString, "Oceanic")    -- apply + register
                 Window:ThemeLoad("Oceanic")                   -- reload it anytime
-                -- or one-liner: Window:ThemeImport(getclipboard(), "Oceanic")
+                -- or one-liner: Window:ThemeImport(MoonLib:GetClipboard(), "Oceanic")
+
+                -- preview-then-commit (auto-reverts unless confirmed):
+                Window:ThemeImport(tokenString, nil, { preview = 5 })
+                Window:ThemeImportConfirm()   -- keep it (or ThemeImportRevert() to bail)
 
             Tokens carry every serializable theme key (colors, numbers,
             booleans, strings, the font pair, corner radius, tab stroke
@@ -192,11 +206,38 @@
             Window:Announce({ Title=, Message=, State=, Duration=, Color= })
             also works; Color is used only by the "Custom" state.
 
-        Window:AnnounceInfo(message, title, duration)
-        Window:AnnounceSuccess(message, title, duration)
-        Window:AnnounceWarn(message, title, duration)
-        Window:AnnounceError(message, title, duration)
-        Window:AnnounceCustom(message, title, color, duration)
+        Window:AnnounceInfo(message, title, duration, action?)
+        Window:AnnounceSuccess(message, title, duration, action?)
+        Window:AnnounceWarn(message, title, duration, action?)
+        Window:AnnounceError(message, title, duration, action?)
+        Window:AnnounceCustom(message, title, color, duration, action?)
+
+            Optional trailing `action` adds a small accent pill button
+            on the toast's right edge:
+
+                Window:AnnounceSuccess("Banned 3 players", "Moderation",
+                    6, { Label = "Undo",
+                         Callback = function() ... end })
+
+            action = { Label = string, Callback = function }
+            (label is capped at 16 chars; lowercase label/callback also
+            accepted). Clicking the pill runs the callback (errors are
+            swallowed) and dismisses the toast. Window:Announce(tbl)
+            takes the same thing via { ..., Action = {...} }.
+
+        Toast queueing / coalescing
+            Identical toasts (same state + title + message) fired
+            within ~4 seconds merge into the live toast with a " xN"
+            suffix instead of stacking up; the live toast's own
+            timer is unchanged. History still records every fire.
+
+        Window:AnnounceProgress(title, message?)   -> progress toast
+            Sticky toast with a filling accent bar, for long jobs.
+                handle:SetValue(0-1) :GetValue() :SetMessage(text)
+                       :Done(finalMessage?)  -- bar, icon ring and
+                                                borders fill success
+                                                green; auto-hides
+                                                after 4s
 
         Tab:CreateAnnouncement(title, message, state, order, color, icon)
             In-page banner with the same 5 states; color is used only
@@ -223,6 +264,31 @@
             Pass an image id / rbxassetid to use your own image for the
             Custom type instead (toasts and in-page banners). Pass nil
             to go back to the star.
+
+        Sounds (2.34) — Window:SetAnnounceSound(state, soundOrNil)
+            Window:GetAnnounceSound(state)
+            Per-type sound that plays when a toast of that type is
+            created. state = Info|Success|Warn|Error|Custom (aliases
+            accepted). nil clears. Body sounds (options table) play in
+            addition; the per-type sound is silent when the call
+            passes Sound = false.
+
+        Focus mode (2.34) — Window:PauseAnnouncements(bool)
+            Window:GetPausedAnnouncements()
+            Non-Error toasts are suppressed but still recorded in
+            Window:GetAnnounceHistory() with announcementSuppressed =
+            true (Errors always show). Returns the new state.
+
+        Any element / the toast body also accepts a trailing options
+        table with sounds and a tooltip (see ELEMENT HANDLES below):
+            { ClickSound = "rbxassetid://123", HoverSound = ...,
+              UnhoverSound = ..., Tooltip = "hint" }
+            Window:Announce({ ..., Sound = id })       one-off sound when
+                                                       this toast shows
+            Window:Announce({ ..., Sound = false })    silence just this one
+            AnnounceInfo/...(message, title, duration, action, options)
+            wires the same body sounds for that call; ClickSound plays
+            when the toast body is pressed.
 
     WINDOW
 
@@ -279,16 +345,48 @@
         Window:SelectTab(tabName)
         Window:Toggle()
         Window:Destroy()
+        Window:SetSidebarCollapsed(bool)   Window:GetSidebarCollapsed()
+        Window:ToggleSidebar()
+            Collapses the sidebar to a 64px icon rail (toggles the
+            same mode as the ‹/› button in the top-right of the
+            content area). Tab titles hide, icons center, badges
+            shrink to corner dots, the user card collapses to the
+            avatar (+presence dot) and the window title hides;
+            icon-less tabs show their first letter. Layout is a
+            single width tween, so the sidebar, divider and content
+            area resize together.
 
     TABS
 
         Tab = Window:CreateTab(name, iconImage, order)
+            iconImage:
+                nil                 -> first-letter icon (default)
+                asset id/string     -> image icon
+                any other string    -> short glyph text label
+                -1                  -> NO icon at all
 
         Tab:SetTabIcon(image)          Tab:GetTabIcon()
+            image = asset id / image string / glyph text; nil restores
+            the first-letter icon; -1 removes the icon completely.
+
+        Tab:SetBadge(value)             Tab:GetBadge()
+            Sidebar badge on the tab button. number (or a numeric
+            string) -> count badge, caps at "9+"; 0 or nil hides it.
+            Asset-like string (rbxassetid://..., 5936124050, ...) ->
+            round image badge. Any other string -> small text pill
+            (max 8 chars). Themeable via BadgeColor / BadgeTextColor
+            (those keys only ever recolor the badges, never the
+            accent or the window logo).
+
+        Window:GetTab(name)               -> Tab | nil
+            Look up a tab by name (case-insensitive) so you can spawn
+            elements on a tab other than the one you're on:
+                local Logs = Window:GetTab("Logs")
+                Logs:CreateProgress("Banning...", "0/20", nil, nil, 8)
         Tab:SetSubtitle(text)          Tab:GetSubtitle()   (NEW)
             Subtitle shown under the big page title while active.
 
-        Window:SetTabTransition("Fade" | "Drop-In" | "Pop" | "None")
+        Window:SetTabTransition("Fade" | "Drop-In" | "Pop" | "Focus" | "Ripple" | "None")
         Window:GetTabTransition()
             Tab switch animation. "Fade" loads the new page's items
             top-to-bottom with a fade (default), staggering from
@@ -298,50 +396,188 @@
             and gliding into their slots, staggered top-to-bottom
             (positional only, no transparency change). "Pop" springs
             the items from nothing to full size, one at a time
-            (scroll-aware, positional overshoot only). "None"
-            disables the animation completely.
+            (scroll-aware, positional overshoot only). "Focus" fades
+            the items in while each settles from a slightly zoomed
+            frame (like the page racking into focus). "Ripple" is
+            "Fade" in reverse: items fade in bottom-to-top, always
+            starting from the bottom of the currently visible region
+            and working upward; items scrolled off the visible area
+            land instantly. "None" disables the animation completely.
+
+        Window:SetOuterColorAnimation(ColorSequence, AnimationType, options?)
+        Window:GetOuterColorAnimation() | Window:GetOuterColorAnimationSpeed()
+            Animates the window's outer border (the UIStroke on the
+            frame). While active, the stroke wears `ColorSequence` as a
+            UIGradient. "Wave" rotates that gradient around the frame
+            (the colors sweep along the outline); "Heartbeat" keeps the
+            gradient static and double-thumps Transparency/Thickness in
+            a lub-dub rhythm. Rest is a fully visible stroke at the
+            configured Thickness; each beat surges Transparency to
+            opaque and adds a fixed +1.6 px on top of it. `options` is a table:
+            { Speed = Hz, Thickness = px } -- Speed is the cycle rate
+            in Hz (default 1, must be a positive finite number);
+            Thickness is the base stroke width in pixels -- Wave keeps
+            it static, Heartbeat surges from it by 1.6px and returns
+            to it (defaults to the static window stroke's thickness,
+            1px). Passing nil (or AnimationType "None"/"Off"/
+            "Disabled") stops the animation and restores the static
+            BrightBorder stroke (color, 1px, 0.45 transparency).
+            GetOuterColorAnimation() returns { ColorSequence=,
+            AnimationType=, Speed=, Thickness= } or nil while off;
+            GetOuterColorAnimationSpeed() returns the configured rate
+            (default 1).
 
         Tab:CreateDangerButton(text, callback, order?)
             Two-step destructive button: first click ARMS it (turns
             red, "click again to confirm"); second click within 3s
             fires. Timeout or a successful fire unarms it.
 
-        Tab:CreateProgress(title, subtitle?, order?, customColor?)
+        Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?)
             Labeled async status row with an animated bar.
             -> :SetValue(0-1) :SetSubtitle(s) :GetValue()
                :SetIndeterminate(bool)  -- shimmer for unbounded tasks
                :Done(finalText?)        -- full bar, success green
-               :Destroy()
+               :Destroy()               -- remove the row immediately
+               lifetime = seconds until the row removes itself
+                         (0/nil = stays until Done or :Destroy())
 
         Window:SetWindowScale(number 0.5-2)  Window:GetWindowScale()
             Zooms the whole window (pivots at its center).
 
+        Window:SetOuterColorAnimation(ColorSequence, AnimationType, options?)
+        Window:GetOuterColorAnimation()   Window:GetOuterColorAnimationSpeed()
+            Animates the window's outer border (the UIStroke on the
+            frame). While active, the stroke wears `ColorSequence` as a
+            UIGradient and is re-colored white so the sequence shows
+            through un-tinted. AnimationType: "Wave" rotates the
+            gradient around the frame; "Heartbeat" keeps it static and
+            double-thumps Transparency/Thickness in a lub-dub rhythm.
+            Rest is a fully visible stroke at the configured Thickness;
+            each beat surges Transparency to opaque and adds a fixed
+            +1.6 px on top of it. `options` is a table: { Speed = Hz,
+            Thickness = px } -- Speed is the cycle rate in Hz (default
+            1, must be a positive finite number); Thickness is the base
+            stroke width in pixels -- Wave keeps it static, Heartbeat
+            surges from it by 1.6px and returns to it (defaults to the
+            static window stroke's thickness, 1px). Passing nil (or
+            AnimationType "None", "Off", "Disabled") stops the
+            animation and restores the static BrightBorder stroke.
+            GetOuterColorAnimation() returns { ColorSequence=,
+            AnimationType=, Speed=, Thickness= } or nil while off;
+            GetOuterColorAnimationSpeed() returns the configured rate
+            (default 1). While active, the setting is live-only (like
+            tab transitions): it is not part of theme snapshots.
+
         Window:GetAnnounceHistory()
             Returns a copy of every announcement fired this session:
             { timestamp, announcingUser, announcementMessage,
-              announcementType, announcementDuration }
+              announcementType, announcementDuration,
+              announcementSuppressed }
 
     TAB ELEMENTS (all take a trailing LayoutOrder)
 
-        Tab:CreateLabel(text, order, color)
-        Tab:CreateHeader(title, subtitle, order)
-        Tab:CreateInfoCard(title, description, accentColor, order)
-        Tab:CreateStatCard(title, value, accentColor, order)
-        Tab:CreateButton(text, callback, customColor, order)
-        Tab:CreateToggle(text, default, callback, order, customColor)
+        Tab:CreateLabel(text, order, color?, options?)
+        Tab:CreateHeader(title, subtitle?, order?, options?)
+        Tab:CreateInfoCard(title, description, accentColor?, order?, options?)
+        Tab:CreateStatCard(title, value, accentColor?, order?, options?)
+        Tab:CreateButton(text, callback, customColor?, order?, options?)
+        Tab:CreateDangerButton(text, callback, order?, options?)
+        Tab:CreateToggle(text, default, callback, order?, customColor?, options?)
         Tab:CreateSlider(text, defaultState, callback, defaultValue,
-            minimum, maximum, order, customColor)
-        Tab:CreateTextbox(text, placeholder, callback, order, customColor, defaultValue)
-        Tab:CreateDropdown(text, options, callback, order, customColor, multiSelect)
-        Tab:CreateAnnouncement(title, message, state, order, color?, icon?)
+            minimum, maximum, order?, customColor?, options?)
+        Tab:CreateTextbox(text, placeholder, callback, order?, customColor?,
+            defaultValue?, options?)
+        Tab:CreateDropdown(text, options, callback, order?, customColor?,
+            multiSelect?, elementOptions?)
+        Tab:CreateKeybind(text, defaultKey?, callback?, order?, options?)
+            Click-to-capture key binding row. Click the bind chip to
+            enter "Press a key..." mode; the next non-modifier
+            KeyCode press binds it (Escape, or clicking the chip
+            again, cancels). The × button (or :SetKey(nil)) unbinds.
+            KeyCode values only (Enum.KeyCode); anything else is
+            rejected with a warning. callback(newKey | nil) fires on
+            every change, including unbinds.
+               -> :GetKey()  :SetKey(keyOrNil, callCallback?)
+                  :IsEnabled()  :SetEnabled(bool)  (dimmed + capture
+                  swallowed while disabled)
+                  :SetBinding(keyOrNil, callCallback?)  alias of :SetKey
+                  :Destroy()
+        Tab:CreateAnnouncement(title, message, state, order?, color?, icon?,
+            options?)
+        Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?,
+            options?)
 
-        (Toggle/Slider/Textbox/Dropdown behave exactly like before.)
+        EVERY element accepts a trailing `options` table:
+            { ClickSound = "rbxassetid://123",
+              HoverSound = ...,  UnhoverSound = ...,
+              Tooltip = "shown while hovered" }
+            ClickSound fires on press (GuiButtons use their click event;
+            passive elements use an InputBegan filter so any row press
+            works). Sounds are pcall-guarded — bad ids are silent, never
+            errors. Tooltip renders a floating canvas bubble with internal
+            text padding and an accent-derived bar along its bottom edge
+            (Theme.Blue — the same color the card accent bar uses;
+            adjusted automatically only if it is too close to the panel
+            background to be seen)
+            The tooltip is a two-level structure: tooltipUI (MoonTooltip,
+            the face -- window-body-derived background + UICorner + stroke)
+            holds the Text label directly (crisp anti-aliasing) and a
+            CanvasGroup carrying a clone of the same UICorner; the
+            group only wraps the accent bar so it is cut by the
+            rounded silhouette (CanvasGroup re-renders children, which
+            would fog text drawn inside it). Anchored above the
+            element's top-right corner at the window level (never
+            clipped by cards/pages; flips below the element when there
+            is no room above). The tooltip keeps a 20px margin from
+            the window's left/right edges so it never sits at -- or
+            past -- the extreme frame edge.
+
+    ELEMENT HANDLES  (2.34)
+
+        Every element creator returns a handle table. Basic elements
+        used to return the raw instance; they now return:
+
+            handle.Frame              the backing instance
+
+            :SetText(text)            the element's primary text label
+                                        (StatCard targets the VALUE,
+                                         Label/Header/Button their own)
+            :GetText()
+
+            :SetEnabled(bool)         dims the row (~55% on backgrounds,
+                                        ~50% on text) and swallows the
+                                        primary callback while disabled
+            :IsEnabled()
+            :SetVisible(bool)         :IsVisible()
+            :Destroy()
+
+            :SetClickSound(idOrNil)   :GetClickSound()
+            :SetHoverSound(idOrNil)   :GetHoverSound()
+            :SetUnhoverSound(idOrNil) :GetUnhoverSound()
+            :SetTooltip(textOrNil)    :GetTooltip()
+
+        Toggle/Slider/Textbox/Dropdown/Progress/DangerButton/
+        Announcement keep their existing methods and gain the same
+        four sound methods + SetTooltip on top.
+
+        Sound ids accept "rbxassetid://123", "123", 123, or any string
+        normalizeImage understands. nil clears the sound.
+
+        MoonLib:CopyToClipboard(text)   executor-safe, pcall-guarded
+        MoonLib:GetClipboard()          read back (nil outside executors)
+            Resolve setclipboard/toclipboard/SetClipboard dynamically.
+            CopyToClipboard returns false when no clipboard API exists
+            (plain Roblox / Studio modules) instead of erroring, so it
+            can be called unconditionally from anywhere, including
+            inside other modules.
 
     NOTES
 
         Image formats: "rbxassetid://123456789" | 123456789 | "https://..."
         External http urls require an executor (getcustomasset/writefile).
         The state keybind defaults to RightShift and toggles the window.
+        Sidebar collapse is icon-rail only (64px); there is no fully
+        hidden sidebar mode.
 
         ENVIRONMENT
             Works both in plain Roblox (Studio / require) and in executors.
@@ -359,13 +595,19 @@
 ]]
 
 local MoonLib = {}
-MoonLib.Version = "2.31.0"
+MoonLib.Version = "2.34.0"
 
 -- In-game index, see MoonLib:Help()
 local Description = {
     Order = {
-        "MoonLib 2.5 quick index (MoonLib:Help('Topic') prints full details)",
+        "MoonLib 2.34 quick index (MoonLib:Help('Topic') prints full details)",
         "Topics: Themes, Announce, Window, Tabs, Elements",
+        "Every element accepts trailing options = { ClickSound=, HoverSound=, UnhoverSound=, Tooltip= }",
+        "Basic elements return handles: .Frame :SetText/:GetText :SetEnabled/:IsEnabled :SetVisible/:IsVisible :Destroy",
+        "handle:SetClickSound(id) :SetHoverSound(id) :SetUnhoverSound(id) :SetTooltip(text) -- all elements",
+        "Window:SetAnnounceSound(state, idOrNil)  -- per-type toast sound",
+        "Window:PauseAnnouncements(bool)  -- focus mode: non-Error toasts muted, still in history; Errors pierce",
+        "MoonLib:CopyToClipboard(text) -- false outside executors, never errors",
         "local Window = MoonLib:CreateWindow(title, logoImage?, theme?)",
         "MoonLib:RegisterTheme('Ocean', { BaseColor = Color3.fromRGB(80,180,255) })",
         "Window:SetTheme({ Sidebar = ..., TabsStrokeColor = ... }) -- partial",
@@ -375,16 +617,23 @@ local Description = {
         "Window:ThemeImport(token, 'name?')  -- apply it; 'name' also registers it",
         "Built-ins: Vantage, Ocean, Crimson, Emerald, Gold",
         "Window:Announce(title, message, 'Info'|'Success'|'Warn'|'Error', seconds)",
-        "Window:AnnounceInfo/Success/Warn/Error(message, title?, duration?)",
+        "Window:AnnounceInfo/Success/Warn/Error(message, title?, duration?, action?)",
+        "   action = { Label = 'Undo', Callback = fn }  -- pill button on the toast",
         "Window:AnnounceCustom(message, title?, color, duration?)",
         "Tab:CreateAnnouncement(title, message, state, order, color?, icon?)",
         "Info = accent | Success = green | Warn = yellow | Error = red | Custom = your Color3",
         "Error toasts are sticky unless you pass a duration",
-        "Window:SetTabTransition('Fade'|'Drop-In'|'Pop'|'None') -- tab transition",
+        "Window:SetTabTransition('Fade'|'Drop-In'|'Pop'|'Focus'|'Ripple'|'None') -- tab transition",
+        "Window:SetOuterColorAnimation(ColorSequence, 'Wave'|'Heartbeat', { Speed=, Thickness= }?) -- animated window border (None/nil restores)",
         "Tab:CreateDangerButton(text, callback, order?) -- arm-then-confirm destructive button",
-        "Tab:CreateProgress(title, subtitle?, order?, color?) -- async status bar: :SetValue(0-1) :SetIndeterminate(bool) :Done(text?)",
+        "Tab:CreateProgress(title, subtitle?, order?, color?, lifetime?) -- async status bar: :SetValue(0-1) :SetIndeterminate(bool) :Done(text?) :Destroy()",
+        "Window:GetTab('Logs')  -- look up a tab by name (case-insensitive) to spawn rows elsewhere",
         "Window:SetWindowScale(0.5-2) / Window:GetWindowScale() -- whole-window zoom",
         "Window:GetAnnounceHistory() -- copy of every announcement: {timestamp, announcingUser, announcementMessage, announcementType, announcementDuration}",
+        "Window:AnnounceProgress(title, msg?) -> :SetValue(0-1) :SetMessage(t) :Done(msg?)",
+        "Identical toasts (same state+title+message) fired within ~4s coalesce with an xN suffix",
+        "Tab:SetBadge(nOrStr|nil) Tab:GetBadge()  -- counts cap at 9+; 0/nil hides; strings = images/pills",
+        "Tab:CreateTab(name, -1, order)  -- no icon; nil keeps the first letter",
         "Only keys in a theme table are applied; the rest stay unchanged.",
     },
     Themes = table.concat({
@@ -419,6 +668,10 @@ local Description = {
         "   passing 'name' also registers it (ThemeLoad(name) later)",
         "local t = Window:ThemeExport(); Window:ThemeImport(t, 'Mine')",
         "Window:ThemeLoad('Mine')  -- reload it by name any time",
+        "BadgeColor / BadgeTextColor -- tab badge fill / text colors",
+        "Window:ThemeImport(token, name?, { preview = seconds })",
+        "   -- applies + auto-reverts unless ThemeImportConfirm() is called",
+        "Window:ThemeImportRevert() -- roll back the preview immediately",
     }, "\n"),
     Announce = table.concat({
         "States: Info | Success | Warn | Error | Custom",
@@ -429,12 +682,28 @@ local Description = {
         "   duration: 6s default for Info/Success/Warn",
         "   Error is sticky unless a duration is passed; 0 = sticky on any state",
         "Window:Announce({ Title=, Message=, State=, Duration=, Color= })",
-        "Window:AnnounceInfo/Success/Warn/Error(msg, title?, duration?)",
+        "Window:AnnounceInfo/Success/Warn/Error(msg, title?, duration?, action?)",
+        "   action = { Label = 'Undo', Callback = fn } -- pill on the toast's",
+        "   right edge; clicking it runs the callback and dismisses the toast",
+        "   Window:Announce({ ..., Action = { Label = ..., Callback = fn } }) works too",
         "Window:AnnounceCustom(msg, title?, color, duration?)",
+        "Window:AnnounceProgress(title, message?) -> :SetValue(0-1) :SetMessage :GetValue :Done(msg?)",
+        "   sticky until :Done(); Done fills green and auto-hides after 4s",
+        "Identical toasts (same state+title+message) fired within ~4s",
+        "   coalesce into one toast with an xN suffix",
         "Window:SetAnnounceBaseColor(bool) -- all types follow BaseColor when true (default false)",
         "Window:GetAnnounceBaseColor()",
         "Window:SetAnnounceCustomIcon(imageOrNil) -- Custom-type icon; nil = star",
         "Window:GetAnnounceCustomIcon()",
+        "Window:SetAnnounceSound('Info'|'Success'|'Warn'|'Error'|'Custom', soundIdOrNil)",
+        "   Per-type sound played when a toast of that type is created; nil clears",
+        "Window:GetAnnounceSound(state)",
+        "Window:Announce({ ..., Sound = id })  -- one-off show sound for this toast (false = silent)",
+        "   Body sounds: add ClickSound/HoverSound/UnhoverSound/Tooltip to the",
+        "   announce table, or pass a trailing options table to the Announce*() calls",
+        "Window:PauseAnnouncements(bool)  Window:GetPausedAnnouncements() -- focus mode",
+        "   Non-Error toasts suppressed (still recorded with announcementSuppressed=true);",
+        "   Errors always show",
         "Tab:CreateAnnouncement(title, message, state, order, color?, icon?)",
         "   -> :SetState(state, color?) :GetState :SetColor :GetColor",
         "      :SetTitle :GetTitle :SetMessage :GetMessage :SetIcon(imageOrNil)",
@@ -444,6 +713,10 @@ local Description = {
         "Window:SetTitle/GetTitle  Window:SetWindowImage(image)",
         "Window:SetSize/SetPosition/SetVisible/IsVisible/Toggle/Destroy",
         "Window:SetStateKeybind(Enum.KeyCode) Window:GetStateKeybind()",
+        "Window:SetSidebarCollapsed(bool) GetSidebarCollapsed() ToggleSidebar()",
+        "   Sidebar collapses to a 64px icon rail (‹/› button also provided)",
+        "   Tab titles hide, icons center, badges shrink to corner dots,",
+        "   user card collapses to avatar, icon-less tabs show first letter",
         "Window:SelectTab(name)",
         "Window:SetMainColor/GetMainColor (== SetBaseColor)",
         "Window:SetBackground(Color3|asset|{Image,Rows,Columns,FrameCount,",
@@ -457,40 +730,68 @@ local Description = {
         "Window:SetDefaultSubtitle(text)",
         "Window:GetAnnounceHistory()   -- all announcements, copied",
         "Window:SetWindowScale(0.5-2) GetWindowScale()   -- window zoom",
-        "Window:SetTabTransition('Fade'|'Drop-In'|'Pop'|'None') GetTabTransition()",
+        "MoonLib:CopyToClipboard(text) -> bool  MoonLib:GetClipboard() -> string|nil",
+        "   Executor-safe; false / nil when no clipboard API exists (never errors)",
+        "Window:SetTabTransition('Fade'|'Drop-In'|'Pop'|'Focus'|'Ripple'|'None') GetTabTransition()",
         "   Fade = fade in top-to-bottom (default) | Drop-In = slide",
-        "   in from off-screen left into slots (positional)",
-        "   | Pop = spring into size one at a time | None = off",
+        "   in from off-screen left into slots (positional) | Pop = spring",
+        "   into size one at a time | Focus = fade + settle from slight zoom",
+        "   | Ripple = Fade in reverse, bottom to top | None = off",
+        "Window:SetOuterColorAnimation(cs, 'Wave'|'Heartbeat', {Speed=, Thickness=}?) -- animated border",
+        "   Wave = rotating ColorSequence gradient | Heartbeat = lub-dub thump",
+        "   (transparency+thickness) | nil/None = off",
+        "   Speed = Hz (default 1) | Thickness = base px (Wave static,",
+        "   Heartbeat surges +1.6 and returns) | GetOuterColorAnimation()",
+        "   -> {ColorSequence, AnimationType, Speed, Thickness} | GetOuterColorAnimationSpeed()",
     }, "\n"),
     Tabs = table.concat({
         "Window:CreateTab(name, iconImage?, order) -> Tab",
-        "Tab:SetTabIcon(image) Tab:GetTabIcon()",
+        "   iconImage: nil -> letter | asset/string -> image or glyph | -1 -> NO icon",
+        "Window:GetTab('Name')  -- find a tab by name (case-insensitive)",
+        "Tab:SetTabIcon(image) Tab:GetTabIcon()  -- nil restores letter, -1 removes",
+        "Tab:SetBadge(value) Tab:GetBadge()  -- number -> count (caps 9+, 0/nil hides)",
+        "   asset-like string -> round image badge | other string -> text pill",
         "Tab:SetSubtitle(text) Tab:GetSubtitle()",
     }, "\n"),
     Elements = table.concat({
-        "Tab:CreateLabel(text, order, color?)",
-        "Tab:CreateHeader(title, subtitle?, order)",
-        "Tab:CreateInfoCard(title, description, accentColor?, order)",
-        "Tab:CreateStatCard(title, value, accentColor?, order)",
-        "Tab:CreateButton(text, callback, customColor?, order)",
-        "Tab:CreateDangerButton(text, callback, order?) -- two-click confirm (red)",
-        "Tab:CreateProgress(title, subtitle?, order?, color?) -- async bar:",
+        "ALL element creators take a trailing options table:",
+        "   { ClickSound=, HoverSound=, UnhoverSound=, Tooltip= }  (sounds are pcall-guarded)",
+        "EVERY element returns a handle:",
+        "   :SetClickSound(id) :GetClickSound()  :SetHoverSound(id) :GetHoverSound()",
+        "   :SetUnhoverSound(id) :GetUnhoverSound()  :SetTooltip(text) :GetTooltip()  :Destroy()",
+        "   handle.Frame is the backing instance",
+        "Basic elements (Label/Header/InfoCard/StatCard/Button/DangerButton) also get:",
+        "   :SetText(text) :GetText()  -- StatCard targets the VALUE label",
+        "   :SetEnabled(bool) :IsEnabled() -- disabled = dimmed + callback swallowed",
+        "   :SetVisible(bool) :IsVisible()",
+        "Tab:CreateLabel(text, order, color?, options?)",
+        "Tab:CreateHeader(title, subtitle?, order?, options?)",
+        "Tab:CreateInfoCard(title, description, accentColor?, order?, options?)",
+        "Tab:CreateStatCard(title, value, accentColor?, order?, options?)",
+        "Tab:CreateButton(text, callback, customColor?, order?, options?)",
+        "Tab:CreateDangerButton(text, callback, order?, options?) -- two-click confirm (red)",
+        "Tab:CreateProgress(title, subtitle?, order?, color?, lifetime?, options?) -- async bar:",
         "   -> :SetValue(0-1) :SetIndeterminate(bool) :Done(text?) :Destroy()",
-        "Tab:CreateToggle(text, default, callback, order?, customColor?)",
+        "   lifetime = seconds until the row removes itself (0 = stays)",
+        "Tab:CreateToggle(text, default, callback, order?, customColor?, options?)",
         "   -> :GetValue() :SetValue(v, callCallback) :Toggle() :Destroy()",
         "Tab:CreateSlider(text, defaultState, callback, defaultValue, min, max,",
-        "   order?, customColor?)",
+        "   order?, customColor?, options?)",
         "   -> :GetValue() :IsEnabled() :SetValue(v, callCallback)",
         "      :SetEnabled(v, callCallback) :Destroy()",
         "Tab:CreateTextbox(text, placeholder, callback, order?, customColor?,",
-        "   defaultValue?) -> :GetValue() :SetValue(v, callCallback)",
+        "   defaultValue?, options?) -> :GetValue() :SetValue(v, callCallback)",
         "      :Clear(callCallback) :SetPlaceholder(p) :Focus() :Destroy()",
+        "Tab:CreateKeybind(text, defaultKey?, callback?, order?, options?)",
+        "   Click chip -> 'Press a key' capture; Escape/click cancels; modifier keys skipped",
+        "   -> :GetKey() :SetKey(keyOrNil, callCallback) :IsEnabled() :SetEnabled(bool)",
+        "      :SetBinding alias :Destroy()  -- callback(key|nil) on every change",
         "Tab:CreateDropdown(text, options|function, callback, order?, customColor?,",
-        "   multiSelect?) -> :GetValue() :GetIds() :GetSelection() :GetMode()",
+        "   multiSelect?, elementOptions?) -> :GetValue() :GetIds() :GetSelection() :GetMode()",
         "   :SetOpen(b) :IsOpen() :Clear(callCallback) :SetValue(v, callCallback)",
         "   :Refresh(newOptions?, callCallback?) :SetOptions :GetOptions",
         "   :SetRefreshOnOpen(b) :GetSource() :Destroy()",
-        "Tab:CreateAnnouncement(title, message, state, order, color?, icon?)",
+        "Tab:CreateAnnouncement(title, message, state, order, color?, icon?, options?)",
     }, "\n"),
 }
 
@@ -530,6 +831,8 @@ local Theme = {
     BlueLight      = Color3.fromRGB(169, 171, 255),
     BlueDark       = Color3.fromRGB(63, 63, 143),
     BaseColor      = Color3.fromRGB(138, 140, 248),
+    BadgeColor     = Color3.fromRGB(138, 140, 248), -- default follows the accent; re-tint badges with BadgeColor
+    BadgeTextColor = Color3.fromRGB(16, 21, 36),
 
     Green          = Color3.fromRGB(65, 217, 141),
     Red            = Color3.fromRGB(242, 104, 104),
@@ -561,7 +864,14 @@ local colorTagProperties = {
     ScrollBarImageColor3 = true,
 }
 
-local function tagObjectColors(object)
+-- Badge keys are tagged explicitly at the badge creation site only,
+-- never by the value-equality scan below: the badge color starts out
+-- equal to the accent, and letting the scan pick it up would make
+-- every accent-colored object (e.g. the window logo) follow badge
+-- swaps and desync irreversibly.
+local badgeOnlyKeys = { BadgeColor = true, BadgeTextColor = true }
+
+local function tagObjectColors(object, onlyKey)
     if not object then
         return
     end
@@ -575,7 +885,14 @@ local function tagObjectColors(object)
             end
 
             for key, themeValue in pairs(Theme) do
-                if typeof(themeValue) == "Color3" and themeValue == value then
+                local tagThis
+                if onlyKey then
+                    tagThis = key == onlyKey
+                else
+                    tagThis = not badgeOnlyKeys[key]
+                end
+
+                if tagThis and typeof(themeValue) == "Color3" and themeValue == value then
                     table.insert(colorTags, {
                         object = object,
                         property = property,
@@ -594,7 +911,14 @@ local function tagObjectColors(object)
         local value = object.Color
 
         for key, themeValue in pairs(Theme) do
-            if typeof(themeValue) == "Color3" and themeValue == value then
+            local tagThis
+            if onlyKey then
+                tagThis = key == onlyKey
+            else
+                tagThis = not badgeOnlyKeys[key]
+            end
+
+            if tagThis and typeof(themeValue) == "Color3" and themeValue == value then
                 table.insert(colorTags, {
                     object = object,
                     property = "Color",
@@ -760,6 +1084,15 @@ local hiddenOriginals = setmetatable({}, { __mode = "k" })
 
 
 local function create(className, properties)
+    -- Optional ThemeKey: force exactly one theme key to be tagged for
+    -- this object (badges pass their key so they never follow look-
+    -- alike colors like the accent).
+    local onlyThemeKey = properties and properties.ThemeKey
+
+    if properties and properties.ThemeKey ~= nil then
+        properties.ThemeKey = nil
+    end
+
     local object = Instance.new(className)
 
     -- Apply Parent LAST: pair order over the properties table is
@@ -789,7 +1122,7 @@ local function create(className, properties)
     creationCounter = creationCounter + 1
     creationOrder[object] = creationCounter
 
-    tagObjectColors(object)
+    tagObjectColors(object, onlyThemeKey)
 
     return object
 end
@@ -1026,6 +1359,784 @@ local function refreshAllHovers()
             cancelTweens(entry.object)
             pcall(entry.apply, entry.hovered)
         end
+    end
+end
+
+-- =====================================================
+--  Shared element options: sounds, tooltips, handles
+--  (2.34). Every element creator accepts a trailing
+--  options table: { ClickSound=, HoverSound=,
+--  UnhoverSound=, Tooltip= }. Sound playback is
+--  pcall-guarded end to end (never errors).
+-- =====================================================
+
+local function resolveOptions(options)
+    if type(options) == "table" then
+        return options
+    end
+
+    return {}
+end
+
+local function playSound(soundId)
+    if soundId == nil then
+        return
+    end
+
+    local soundString = tostring(soundId)
+
+    if soundString == "" then
+        return
+    end
+
+    local assetId = normalizeImage(soundString) or soundString
+
+    pcall(function()
+        local sound = Instance.new("Sound")
+        sound.SoundId = assetId
+        sound.Name = "MoonLibSound"
+
+        local parented = pcall(function()
+            sound.Parent = game:GetService("SoundService")
+        end)
+
+        if not parented or sound.Parent == nil then
+            pcall(function()
+                sound.Parent = workspace
+            end)
+        end
+
+        if sound.Parent == nil then
+            pcall(function()
+                sound:Destroy()
+            end)
+            return
+        end
+
+        sound:Play()
+
+        pcall(function()
+            sound.Ended:Connect(function()
+                pcall(function()
+                    sound:Destroy()
+                end)
+            end)
+        end)
+
+        task.delay(15, function()
+            pcall(function()
+                if sound and sound.Parent then
+                    sound:Destroy()
+                end
+            end)
+        end)
+    end)
+end
+
+-- Tooltips render at the ScreenGui level (absolute pixel positioning),
+-- never inside the element: elements and pages clip their descendants
+-- (cards clip by design, pages scroll), so a child tooltip anchored
+-- above the element is invisible (this is why the InfoCard tooltip
+-- never showed). The panel is re-positioned from AbsolutePosition
+-- every time it is shown and flips below the element when there is
+-- no room above it.
+
+-- Walk up to the nearest ScreenGui ancestor (the window's), used as
+-- the tooltip's clipping-proof, topmost-guaranteed parent. Returns
+-- nil only in exotic setups; callers fall back to element parenting.
+local function findScreenGui(instance)
+    local current = instance
+
+    while current do
+        local className = nil
+
+        pcall(function()
+            className = current.ClassName
+        end)
+
+        if className == "ScreenGui" then
+            return current
+        end
+
+        local parent = nil
+
+        pcall(function()
+            parent = current.Parent
+        end)
+
+        current = parent
+    end
+
+    return nil
+end
+
+local TOOLTIP_TEXT_PADDING = 10
+local TOOLTIP_HEIGHT = 26
+local TOOLTIP_ACCENT_HEIGHT = 4
+-- Keep the tooltip this far away from the window's left/right edges.
+local TOOLTIP_EDGE_MARGIN = 20
+
+-- Walk up the ancestry of an element looking for the window's main
+-- frame so the tooltip can be clamped inside the window (the tooltip
+-- lives on the ScreenGui, so MainFrame's ClipsDescendants does NOT
+-- clip it -- without a clamp it can hug or bleed past the window's
+-- extreme right/left edges).
+local function findWindowFrame(instance)
+    local current = instance
+
+    while current do
+        local name = nil
+
+        pcall(function()
+            name = current.Name
+        end)
+
+        if name == "MainFrame" then
+            return current
+        end
+
+        local parent = nil
+
+        pcall(function()
+            parent = current.Parent
+        end)
+
+        current = parent
+    end
+
+    return nil
+end
+
+-- The tooltip's accent bar tracks the same color the card accent bar
+-- uses: Theme.Blue, which is re-pointed at the live BaseColor on
+-- apply (so the bar follows theme swaps like every other accent). A
+-- contrast floor against the tooltip's face
+-- guarantees visibility even for a deliberately darkened accent:
+-- when the accent is already distinct it is used verbatim, otherwise
+-- it is blended toward white (dark panel) or black (light panel).
+-- The tooltip face derives from MainBackground (the window body
+-- color) the same way the shipped themes hand-author their Card /
+-- Panel keys: a dark tint of the body color with a slight white lift.
+-- Re-derived (and re-applied) every time the tooltip shows, so
+-- a MainBackground swap retints the face automatically -- it never
+-- stays stuck on a fixed hue. MainBackground is always a Color3 on
+-- the swap path, but the typeof guard keeps a non-Color3 value from
+-- breaking the tooltip; it falls back to PanelLight.
+local function tooltipBackgroundColor()
+    local accent = Theme.MainBackground
+
+    if typeof(accent) ~= "Color3" then
+        return Theme.PanelLight
+    end
+
+    local dark = accent:Lerp(Color3.new(0, 0, 0), 0.76)
+
+    return dark:Lerp(Color3.new(1, 1, 1), 0.07)
+end
+
+local function tooltipBarColor()
+    local accent = Theme.Blue
+    local panel = tooltipBackgroundColor()
+
+    if typeof(accent) ~= "Color3" or typeof(panel) ~= "Color3" then
+        return accent
+    end
+
+    local function luminance(c)
+        return 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B
+    end
+
+    local s, p = luminance(accent), luminance(panel)
+    local delta = math.abs(s - p)
+    local minDelta = 0.2
+
+    if delta >= minDelta then
+        return accent
+    end
+
+    if p <= 0.5 then
+        local needed = (p + minDelta - s) / math.max(1 - s, 0.001)
+
+        return accent:Lerp(Color3.new(1, 1, 1), math.clamp(math.max(needed, 0.3), 0.3, 0.6))
+    end
+
+    local needed = (s - (p - minDelta)) / math.max(s, 0.001)
+
+    return accent:Lerp(Color3.new(0, 0, 0), math.clamp(math.max(needed, 0.3), 0.3, 0.6))
+end
+local function createTooltip(instance, text)
+    local controller = {}
+    local panel = nil
+    local textLabel = nil
+    local colorFrame = nil
+    local currentText = tostring(text or "")
+
+    local function widthFor(value)
+        return math.clamp(TOOLTIP_TEXT_PADDING * 2 + #value * 7.2, 76, 300)
+    end
+
+    local function screenRoot()
+        return findScreenGui(instance)
+    end
+
+    local function positionPanel()
+        if not panel then
+            return
+        end
+
+        local root = screenRoot()
+
+        if not root then
+            -- Exotic setups: fall back to floating above the element
+            -- (may clip; same trade-off as before).
+            pcall(function()
+                panel.AnchorPoint = Vector2.new(1, 1)
+                panel.Position = UDim2.new(1, 4, 0, -8)
+            end)
+            return
+        end
+
+        local absPosition = Vector2.new(0, 0)
+        local absSize = Vector2.new(0, 0)
+        local rootPosition = Vector2.new(0, 0)
+
+        pcall(function()
+            absPosition = instance.AbsolutePosition
+        end)
+        pcall(function()
+            absSize = instance.AbsoluteSize
+        end)
+        pcall(function()
+            rootPosition = root.AbsolutePosition
+        end)
+
+        local width = widthFor(currentText)
+        local elementRight = absPosition.X - rootPosition.X + absSize.X
+        local panelRight = elementRight + 4
+
+        -- Clamp the tooltip horizontally inside the window frame so
+        -- it never sits at (or bleeds past) the extreme left/right
+        -- edges. The tooltip is anchored by its right edge
+        -- (AnchorPoint.X = 1), so Position.X IS its right edge:
+        -- shift it left near the right edge, right near the left.
+        local boundsLeft = 0
+        local boundsRight = nil
+
+        pcall(function()
+            local frame = findWindowFrame(instance) or root
+            local framePosition = frame and frame.AbsolutePosition
+            local frameSize = frame and frame.AbsoluteSize
+
+            if framePosition and frameSize then
+                boundsLeft = framePosition.X - rootPosition.X
+                boundsRight = boundsLeft + frameSize.X
+            end
+        end)
+
+        if boundsRight == nil then
+            -- Exotic setups without a window frame: clamp against
+            -- the root (ScreenGui) if it reports absolute bounds.
+            pcall(function()
+                local size = root.AbsoluteSize
+
+                if size then
+                    boundsRight = boundsLeft + size.X
+                end
+            end)
+        end
+
+        if boundsRight then
+            -- Shrink the tooltip itself if the window is narrower
+            -- than tooltip + 2*margin (degenerate, but keeps the
+            -- margins intact).
+            local maxWidth = math.max(boundsRight - boundsLeft - TOOLTIP_EDGE_MARGIN * 2, 60)
+
+            if width > maxWidth then
+                width = maxWidth
+            end
+
+            local minX = boundsLeft + TOOLTIP_EDGE_MARGIN + width -- tooltip left edge >= margin
+            local maxX = boundsRight - TOOLTIP_EDGE_MARGIN        -- tooltip right edge <= margin
+
+            if minX > maxX then
+                panelRight = maxX
+            else
+                panelRight = math.clamp(panelRight, minX, maxX)
+            end
+        end
+
+        local flipBelow = (absPosition.Y - rootPosition.Y) < TOOLTIP_HEIGHT + 14
+        local y = flipBelow
+            and (absPosition.Y - rootPosition.Y + absSize.Y + 8)
+            or (absPosition.Y - rootPosition.Y - 8)
+
+        pcall(function()
+            panel.AnchorPoint = Vector2.new(1, flipBelow and 0 or 1)
+            panel.Size = UDim2.new(0, width, 0, TOOLTIP_HEIGHT)
+            panel.Position = UDim2.new(0, math.floor(panelRight), 0, math.floor(y))
+        end)
+
+        pcall(function()
+            panel.BackgroundColor3 = tooltipBackgroundColor()
+        end)
+
+        if colorFrame then
+            pcall(function()
+                colorFrame.BackgroundColor3 = tooltipBarColor()
+            end)
+        end
+    end
+
+    local function build()
+        local root = screenRoot()
+
+        -- Structure:
+        --   tooltipUI (MoonTooltip)     -- the face: derived bg + UICorner + stroke
+        --     UICorner
+        --     Text                      -- the label lives OUTSIDE the CanvasGroup:
+        --     Canvas (CanvasGroup)      -- CanvasGroup re-renders children, which
+        --     UICorner (clone)          -- makes text look foggy. The group only
+        --     ColorFrame                -- holds the accent bar now, which needs
+        --                               -- the rounded-corner cut to match the body.
+        panel = create("Frame", {
+            Name = "MoonTooltip",
+            Parent = root or instance,
+            BackgroundColor3 = tooltipBackgroundColor(),
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(1, 1),
+            Position = UDim2.new(0, 0, 0, 0),
+            Size = UDim2.new(0, widthFor(currentText), 0, TOOLTIP_HEIGHT),
+            ZIndex = 10000,
+            Visible = false,
+            ClipsDescendants = true,
+        })
+
+        local tooltipCorner = addCorner(panel, 6)
+
+        local canvas = create("CanvasGroup", {
+            Name = "Canvas",
+            Parent = panel,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 1, 0),
+            ZIndex = 10000,
+            ClipsDescendants = true,
+        })
+
+        -- Clone the tooltipUI corner so the canvas cuts its children
+        -- along the very same rounded shape.
+        local canvasCorner = tooltipCorner:Clone()
+        canvasCorner.Name = "UICorner"
+        canvasCorner.Parent = canvas
+
+        -- Text sits higher so it never enters the color frame.
+        -- Lives on the tooltipUI (not the CanvasGroup) so it keeps
+        -- engine-native text anti-aliasing.
+        textLabel = create("TextLabel", {
+            Name = "Text",
+            Parent = panel,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, TOOLTIP_TEXT_PADDING, 0, 0),
+            Size = UDim2.new(1, -TOOLTIP_TEXT_PADDING * 2, 1, -TOOLTIP_ACCENT_HEIGHT),
+            Font = Enum.Font.Gotham,
+            Text = currentText,
+            TextColor3 = Theme.Text,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 10001,
+        })
+
+        -- Bottom color frame, derived from Theme.Blue (the card
+        -- accent) with a contrast floor against the panel background
+        -- (always visible). Child of the canvas, so the cloned
+        -- UICorner + ClipsDescendants cut its bottom corners along
+        -- the same rounded silhouette as the tooltip body.
+        colorFrame = create("Frame", {
+            Name = "ColorFrame",
+            Parent = canvas,
+            BackgroundColor3 = tooltipBarColor(),
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 0, 1, -TOOLTIP_ACCENT_HEIGHT),
+            Size = UDim2.new(1, 0, 0, TOOLTIP_ACCENT_HEIGHT),
+            ZIndex = 10001,
+        })
+
+        addStroke(panel, Theme.ElementStroke, 1, 0.45)
+
+        -- If the element vanishes while the panel is up, drop the
+        -- panel with it instead of leaving an orphan on the ScreenGui.
+        pcall(function()
+            instance.AncestryChanged:Connect(function(_, parent)
+                if parent == nil then
+                    controller.Destroy()
+                end
+            end)
+        end)
+    end
+
+    local function setVisible(value)
+        if value then
+            if not panel then
+                pcall(build)
+            end
+
+            if panel then
+                positionPanel()
+                panel.Visible = true
+            end
+        elseif panel then
+            panel.Visible = false
+        end
+    end
+
+    controller.SetText = function(newText)
+        currentText = tostring(newText or "")
+
+        if textLabel then
+            pcall(function()
+                textLabel.Text = currentText
+            end)
+        end
+
+        if panel then
+            pcall(function()
+                panel.Size = UDim2.new(0, widthFor(currentText), 0, TOOLTIP_HEIGHT)
+            end)
+        end
+
+        return true
+    end
+
+    controller.GetText = function()
+        return currentText
+    end
+
+    controller.Destroy = function()
+        if panel then
+            pcall(function()
+                panel:Destroy()
+            end)
+
+            panel = nil
+            textLabel = nil
+            colorFrame = nil
+        end
+    end
+
+    pcall(function()
+        instance.MouseEnter:Connect(function()
+            setVisible(true)
+        end)
+        instance.MouseLeave:Connect(function()
+            setVisible(false)
+        end)
+    end)
+
+    return controller
+end
+
+local function attachTooltip(object, instance, text)
+    if object._tooltip then
+        object._tooltip:Destroy()
+        object._tooltip = nil
+    end
+
+    object.Tooltip = nil
+
+    if text ~= nil and tostring(text) ~= "" then
+        object._tooltip = createTooltip(instance, tostring(text))
+        object.Tooltip = tostring(text)
+    end
+
+    return true
+end
+
+-- Sounds + tooltip; shared by the generic handle and the existing
+-- per-element objects (Toggle/Slider/Textbox/Dropdown/Progress/...).
+-- Sound state lives on the object itself, so :SetClickSound()/etc.
+-- take effect immediately after creation.
+local function attachElementOptions(object, instance, hoverTarget, clickTargets, options)
+    options = resolveOptions(options)
+
+    object.Sounds = {
+        Click = options.ClickSound,
+        Hover = options.HoverSound,
+        Unhover = options.UnhoverSound,
+    }
+
+    local function enabledForSound()
+        if type(object.IsEnabled) == "function" and object:IsEnabled() == false then
+            return false
+        end
+
+        return true
+    end
+
+    if hoverTarget then
+        hoverTarget.MouseEnter:Connect(function()
+            if enabledForSound() then
+                playSound(object.Sounds.Hover)
+            end
+        end)
+        hoverTarget.MouseLeave:Connect(function()
+            if enabledForSound() then
+                playSound(object.Sounds.Unhover)
+            end
+        end)
+    end
+
+    local wiredClick = false
+
+    for _, target in ipairs(clickTargets or {}) do
+        wiredClick = true
+
+        pcall(function()
+            target.MouseButton1Click:Connect(function()
+                if enabledForSound() then
+                    playSound(object.Sounds.Click)
+                end
+            end)
+        end)
+    end
+
+    -- Non-button elements have no MouseButton1Click; InputBegan with a
+    -- button/touch filter gives them the same ClickSound on press.
+    if not wiredClick then
+        pcall(function()
+            instance.InputBegan:Connect(function(input)
+                if not enabledForSound() then
+                    return
+                end
+
+                local inputType = input and input.UserInputType
+
+                if inputType == Enum.UserInputType.MouseButton1
+                    or inputType == Enum.UserInputType.Touch
+                    or inputType == Enum.UserInputType.MouseButton2 then
+                    playSound(object.Sounds.Click)
+                end
+            end)
+        end)
+    end
+
+    function object:SetClickSound(soundId)
+        self.Sounds.Click = soundId
+        return true
+    end
+
+    function object:GetClickSound()
+        return self.Sounds.Click
+    end
+
+    function object:SetHoverSound(soundId)
+        self.Sounds.Hover = soundId
+        return true
+    end
+
+    function object:GetHoverSound()
+        return self.Sounds.Hover
+    end
+
+    function object:SetUnhoverSound(soundId)
+        self.Sounds.Unhover = soundId
+        return true
+    end
+
+    function object:GetUnhoverSound()
+        return self.Sounds.Unhover
+    end
+
+    function object:SetTooltip(text)
+        return attachTooltip(self, instance, text)
+    end
+
+    function object:GetTooltip()
+        return self.Tooltip
+    end
+
+    attachTooltip(object, instance, options.Tooltip)
+
+    return object
+end
+
+-- Handle for the simple elements (previously they returned the raw
+-- Instance; every element now returns a table, matching the existing
+-- Toggle/Slider/Textbox objects).
+local function makeElementHandle(instance, options, hoverTarget, clickTargets, textChildName)
+    local handle = { Frame = instance }
+
+    -- Child lookup order for SetText/GetText; StatCards prefer
+    -- "Value" (the live number), everything else prefers "Title".
+    local textNames = textChildName and { textChildName, "Title", "Value", "Label" }
+        or { "Title", "Value", "Label" }
+
+    local enabled = true
+    local savedTransparency = nil
+
+    local function capture()
+        savedTransparency = {}
+
+        local function record(object)
+            local bg = nil
+            local text = nil
+            pcall(function() bg = object.BackgroundTransparency end)
+            pcall(function() text = object.TextTransparency end)
+            if bg ~= nil or text ~= nil then
+                savedTransparency[object] = { bg = bg, text = text }
+            end
+        end
+
+        record(instance)
+        pcall(function()
+            for _, descendant in ipairs(instance:GetDescendants()) do
+                record(descendant)
+            end
+        end)
+    end
+
+    function handle:Destroy()
+        pcall(function()
+            if self._tooltip then
+                self._tooltip:Destroy()
+            end
+        end)
+        pcall(function()
+            instance:Destroy()
+        end)
+        return true
+    end
+
+    function handle:SetVisible(visible)
+        local value = visible == true
+        pcall(function()
+            instance.Visible = value
+        end)
+        return value
+    end
+
+    function handle:IsVisible()
+        return instance.Visible == true
+    end
+
+    function handle:IsEnabled()
+        return enabled
+    end
+
+    function handle:SetEnabled(value)
+        value = value == true
+
+        if enabled == value then
+            return enabled
+        end
+
+        enabled = value
+
+        if enabled then
+            for object, props in pairs(savedTransparency or {}) do
+                pcall(function()
+                    if props.bg ~= nil then object.BackgroundTransparency = props.bg end
+                end)
+                pcall(function()
+                    if props.text ~= nil then object.TextTransparency = props.text end
+                end)
+            end
+
+            savedTransparency = nil
+            return enabled
+        end
+
+        capture()
+
+        for object, props in pairs(savedTransparency or {}) do
+            pcall(function()
+                if props.bg ~= nil and props.bg < 0.99 then
+                    object.BackgroundTransparency = math.clamp(props.bg + 0.55, 0, 0.96)
+                end
+            end)
+            pcall(function()
+                if props.text ~= nil and props.text < 0.99 then
+                    object.TextTransparency = math.clamp(props.text + 0.5, 0, 0.9)
+                end
+            end)
+        end
+
+        return enabled
+    end
+
+    local function setPrimaryText(target, value)
+        if target:IsA("TextLabel") or target:IsA("TextButton") or target:IsA("TextBox") then
+            target.Text = tostring(value)
+            return true
+        end
+
+        for _, name in ipairs(textNames) do
+            local child = target:FindFirstChild(name)
+
+            if child and (child:IsA("TextLabel") or child:IsA("TextButton") or child:IsA("TextBox")) then
+                child.Text = tostring(value)
+                return true
+            end
+        end
+
+        local fallback = nil
+
+        pcall(function()
+            fallback = target:FindFirstChildWhichIsA("TextLabel", true)
+        end)
+
+        if fallback then
+            fallback.Text = tostring(value)
+            return true
+        end
+
+        return false
+    end
+
+    local function getPrimaryText(target)
+        if target:IsA("TextLabel") or target:IsA("TextButton") or target:IsA("TextBox") then
+            return target.Text
+        end
+
+        for _, name in ipairs(textNames) do
+            local child = target:FindFirstChild(name)
+
+            if child and (child:IsA("TextLabel") or child:IsA("TextButton") or child:IsA("TextBox")) then
+                return child.Text
+            end
+        end
+
+        return nil
+    end
+
+    function handle:SetText(text)
+        return setPrimaryText(instance, text)
+    end
+
+    function handle:GetText()
+        return getPrimaryText(instance)
+    end
+
+    attachElementOptions(handle, instance, hoverTarget or instance,
+        clickTargets or (instance:IsA("GuiButton") and { instance } or nil), options)
+
+    return handle
+end
+
+-- User callbacks on handle-bearing elements respect SetEnabled(false):
+-- the control looks inert until re-enabled.
+local function gatedCallback(handle, callback)
+    return function(...)
+        if handle and handle:IsEnabled() == false then
+            return nil
+        end
+
+        if callback then
+            return callback(...)
+        end
+
+        return nil
     end
 end
 
@@ -1612,6 +2723,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     local WINDOW_WIDTH = 950
     local WINDOW_HEIGHT = 600
     local SIDEBAR_WIDTH = 230
+    local SIDEBAR_RAIL_WIDTH = 64
     local PADDING = 14
     local HEADER_HEIGHT = 64
 
@@ -1628,7 +2740,72 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     })
 
     addCorner(MainFrame, 14)
-    addStroke(MainFrame, Theme.BrightBorder, 1, 0.45)
+    -- The window's outer border (UIStroke on MainFrame). Captured so
+    -- Window:SetOuterColorAnimation can drive it.
+    local OuterStroke = addStroke(MainFrame, Theme.BrightBorder, 1, 0.45)
+
+    -- Outer border animation state. While an animation is active the
+    -- stroke wears a UIGradient child holding the caller's ColorSequence
+    -- and the stroke itself is re-colored to white so the sequence shows
+    -- through un-tinted (Frame/Stroke gradients multiply with the base
+    -- color). "Wave" rotates the gradient; "Heartbeat" keeps it static
+    -- and double-pulses Transparency/Thickness (lub-dub). "None"/nil
+    -- restores the static BrightBorder stroke exactly.
+    local outerAnimation = {
+        Active = false,
+        Type = "None",
+        Sequence = nil,
+        Speed = 1,
+        BaseThickness = 1,
+        Elapsed = 0,
+        Gradient = nil,
+        Connection = nil,
+    }
+
+    local function stopOuterColorAnimation()
+        if outerAnimation.Connection then
+            pcall(function()
+                outerAnimation.Connection:Disconnect()
+            end)
+        end
+
+        outerAnimation.Connection = nil
+
+        if outerAnimation.Gradient then
+            pcall(function()
+                outerAnimation.Gradient:Destroy()
+            end)
+        end
+
+        outerAnimation.Gradient = nil
+        -- Restore the static stroke exactly as it is authored at creation.
+        OuterStroke.Color = Theme.BrightBorder
+        OuterStroke.Thickness = 1
+        OuterStroke.Transparency = 0.45
+        outerAnimation.Active = false
+        outerAnimation.Type = "None"
+        outerAnimation.Sequence = nil
+        outerAnimation.Speed = 1
+        outerAnimation.BaseThickness = 1
+        outerAnimation.Elapsed = 0
+    end
+
+    local function createOuterStrokeGradient(colorSequence)
+        if outerAnimation.Gradient then
+            pcall(function()
+                outerAnimation.Gradient:Destroy()
+            end)
+        end
+
+        local gradient = Instance.new("UIGradient")
+        gradient.Color = colorSequence
+        gradient.Rotation = 0
+        gradient.Name = "OuterAnimationGradient"
+        gradient.Parent = OuterStroke
+        outerAnimation.Gradient = gradient
+
+        return gradient
+    end
 
     -- Whole-window zoom: one UIScale on the root frame.
     -- SetWindowScale() rewrites its Scale with a soft tween.
@@ -2008,6 +3185,10 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     local CONTENT_X = SIDEBAR_WIDTH + PADDING
 
+    local sidebarCollapsed = false
+    -- Per-tab collapse refs, filled in as tabs are created.
+    local sidebarCollapseRefs = {}
+
     local ContentArea = create("Frame", {
         Name = "ContentArea",
         Parent = MainFrame,
@@ -2064,6 +3245,32 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     })
 
     -- Window buttons (top-right): minimize + close.
+    local SidebarToggle = create("TextButton", {
+        Name = "SidebarToggle",
+        Parent = ContentArea,
+        BackgroundTransparency = 1,
+        Position = UDim2.new(1, -138, 0, 10),
+        Size = UDim2.new(0, 40, 0, 44),
+        Font = Enum.Font.GothamBold,
+        Text = "‹",
+        TextColor3 = Theme.SecondaryText,
+        TextSize = 22,
+        AutoButtonColor = false,
+        ZIndex = 20,
+    })
+
+    local sidebarToggleHover = trackHover(SidebarToggle, function(hovered)
+        SidebarToggle.TextColor3 = hovered and Theme.BlueLight or Theme.SecondaryText
+    end)
+    SidebarToggle.MouseEnter:Connect(function()
+        sidebarToggleHover.hovered = true
+        makeTween(SidebarToggle, 0.12, { TextColor3 = Theme.BlueLight })
+    end)
+    SidebarToggle.MouseLeave:Connect(function()
+        sidebarToggleHover.hovered = false
+        makeTween(SidebarToggle, 0.12, { TextColor3 = Theme.SecondaryText })
+    end)
+
     local MinimizeButton = create("TextButton", {
         Name = "MinimizeButton",
         Parent = ContentArea,
@@ -2147,6 +3354,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         end
 
         stopBackgroundAnimation()
+        stopOuterColorAnimation()
         ScreenGui:Destroy()
     end)
 
@@ -2250,6 +3458,15 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     --            time (scroll-aware like the others). Items never
     --            leave the layout; a temporary UIScale child drives
     --            the animation and is removed when the item finishes.
+    -- "Focus":   Fade + each item settles from a slightly zoomed
+    --            frame (UIScale 1.07 -> 1) as its opacity fades in,
+    --            like the page racking into focus. Same slot-safe
+    --            transparency path as Fade; no overlay.
+    -- "Ripple":  like "Fade", but the reveal always runs bottom to
+    --            top. Same transparency machinery, same scroll-aware
+    --            dynamic positioning: items scrolled off the visible
+    --            region land instantly, and the cascade starts from
+    --            the bottom of the visible area and works upward.
     -- "None":    disabled, instant page swap. Unrecognized values
     --            behave as "None".
     -- -------------------------------------------------
@@ -2271,7 +3488,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         local mode = string.lower(tostring(style or "Fade")):gsub("[%-_%s]", "")
 
-        if mode ~= "fade" and mode ~= "dropin" and mode ~= "pop" then
+        if mode ~= "fade" and mode ~= "dropin" and mode ~= "pop" and mode ~= "focus" and mode ~= "ripple" then
             return
         end
 
@@ -2368,6 +3585,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         end
 
         local stagger = 0.05
+        local isFocus = (mode == "focus")
+        local isRipple = (mode == "ripple")
 
         if mode == "dropin" then
             local dropStagger = 0.06
@@ -2973,7 +4192,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     end
                 end
 
-                -- Park the items off the overlay's left clip edge
+                -- Park the items off the overlay's clip edge
                 -- (still invisible), now that real slots are known.
                 for _, entry in ipairs(captured) do
                     pcall(function()
@@ -3353,10 +4572,73 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     end)
                 end
 
+            local focusScale = nil
+            local focusScaleCleared = false
+
+            if isFocus then
+                local hasOwnScale = false
+
+                pcall(function()
+                    for _, child in ipairs(item:GetChildren()) do
+                        pcall(function()
+                            if child:IsA("UIScale") and child.Name ~= "MoonFocusScale" then
+                                hasOwnScale = true
+                            end
+                        end)
+                    end
+                end)
+
+                if not hasOwnScale then
+                    pcall(function()
+                        local stale = item:FindFirstChild("MoonFocusScale")
+                        if stale then stale:Destroy() end
+                    end)
+                    pcall(function()
+                        focusScale = create("UIScale", {
+                            Name = "MoonFocusScale",
+                            Parent = item,
+                            Scale = 1.07,
+                        })
+                    end)
+                end
+            end
+
+            local function clearFocusScale()
+                if focusScaleCleared then
+                    return
+                end
+
+                focusScaleCleared = true
+
+                pcall(function()
+                    if focusScale then
+                        focusScale:Destroy()
+                    end
+                end)
+            end
+
             local function reveal(delayTime)
                 task.delay(delayTime, function()
                     if destroyed then
                         return
+                    end
+
+                    if focusScale and focusScale.Parent then
+                        local scaleTween = nil
+
+                        pcall(function()
+                            scaleTween = makeTween(focusScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+                        end)
+
+                        if scaleTween then
+                            pcall(function()
+                                scaleTween.Completed:Connect(function()
+                                    clearFocusScale()
+                                end)
+                            end)
+                        end
+
+                        task.delay(1.2, clearFocusScale)
                     end
 
                     for _, entry in ipairs(entries) do
@@ -3419,6 +4701,47 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             reconstructedSlots()
 
             local rank = 0
+            local viewportH = 0
+
+            pcall(function()
+                viewportH = tonumber(page.AbsoluteSize and page.AbsoluteSize.Y) or 0
+            end)
+
+            -- Ripple: dynamic, scroll-aware cascade, bottom to top.
+            -- Items fully outside the visible window land instantly
+            -- (they are off-screen anyway); the remaining items
+            -- stagger upward from the bottom of the visible area.
+            local rippleDelays = nil
+
+            if isRipple then
+                local bottomBound = (viewportH > 0) and (canvasY + viewportH) or math.huge
+                rippleDelays = {}
+
+                for index = #items, 1, -1 do
+                    local item = items[index]
+                    local slot = slotYs[item]
+                    local visible = true
+
+                    if slot then
+                        local height = visualHeights[item] or 50
+
+                        if canvasY > 0 and slot + height <= canvasY then
+                            visible = false
+                        elseif slot >= bottomBound then
+                            visible = false
+                        end
+                    end
+
+                    if visible then
+                        rippleDelays[item] = rank * stagger
+                        rank = rank + 1
+                    else
+                        rippleDelays[item] = 0
+                    end
+                end
+            end
+
+            rank = 0
 
             for _, item in ipairs(items) do
                 local reveal = pendingReveals[item]
@@ -3426,6 +4749,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
                 if not reveal then
                     -- nothing recorded (already revealed elsewhere); skip
+                elseif isRipple then
+                    reveal((rippleDelays and rippleDelays[item]) or 0)
                 elseif canvasY > 0 and slotYs[item] then
                     if slotYs[item] + visualHeights[item] < canvasY then
                         -- scrolled above the viewport: land instantly
@@ -3563,6 +4888,13 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return
         end
 
+        -- Latch dismissing state: hover handlers and hover refreshes
+        -- check this before touching transparency, so a mouse leave
+        -- during the fade can no longer resurrect backgrounds.
+        pcall(function()
+            toast:SetAttribute("MoonDismiss", true)
+        end)
+
         makeTween(toast, 0.22, { BackgroundTransparency = 1 })
 
         if stroke then
@@ -3575,7 +4907,16 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         for _, descendant in ipairs(toast:GetDescendants()) do
             if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-                makeTween(descendant, 0.2, { TextTransparency = 1 })
+                -- One tween for the whole button/label: the background
+                -- rides the same 0.2s curve as the text, so the action
+                -- pill fades exactly with the rest of the toast.
+                local properties = { TextTransparency = 1 }
+
+                if descendant:IsA("TextButton") then
+                    properties.BackgroundTransparency = 1
+                end
+
+                makeTween(descendant, 0.2, properties)
             elseif descendant:IsA("UIStroke") then
                 makeTween(descendant, 0.2, { Transparency = 1 })
             elseif descendant:IsA("Frame") then
@@ -3616,7 +4957,23 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- get copies.
     local announceHistory = {}
 
+    -- recentToasts powers toast coalescing (identical toasts merge with
+    -- a " ×N" suffix). pendingThemePreview tracks the preview-then-
+    -- commit theme flow (ThemeImport with { preview = seconds }).
+    local recentToasts = {}
+    local pendingThemePreview = nil
+    local cancelThemePreview = function()
+        pendingThemePreview = nil
+    end
+
     local announceRefreshers = {}
+
+    -- Focus mode: non-Error toasts are suppressed (still recorded in
+    -- GetAnnounceHistory() with announcementSuppressed = true).
+    local announcePaused = false
+
+    -- Per-type sound effects (opt-in via Window:SetAnnounceSound).
+    local announceSounds = {}
 
     -- BaseColor override: when the window's announce-base-color setting is
     -- enabled, EVERY notification (Info/Success/Warn/Error/Custom) takes the
@@ -3640,7 +4997,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         end
     end
 
-    local function showToast(title, message, state, duration, customColor, customIcon)
+    local function showToast(title, message, state, duration, customColor, customIcon, action, toastOptions)
         if destroyed then
             return nil
         end
@@ -3663,6 +5020,13 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             announcementDuration = duration,
         }
 
+        -- Focus mode: the suppressed toast is history-only (Errors
+        -- always pierce the focus mode).
+        if announcePaused and normalizedState ~= "Error" then
+            announceHistory[#announceHistory].announcementSuppressed = true
+            return nil
+        end
+
         -- Per-call icon wins; otherwise the Custom state falls back to the
         -- window's custom icon setting (star when none is set).
         local resolvedIcon = customIcon
@@ -3675,10 +5039,68 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             resolvedIcon = normalizeImage(resolvedIcon)
         end
 
+        -- Optional action pill: action = { Label = "Undo", Callback = fn }
+        -- (lowercase label/callback accepted). Renders a small accent
+        -- button on the toast's right edge; clicking it runs the
+        -- callback (pcall-protected) and dismisses the toast.
+        local actionLabel = nil
+        local actionCallback = nil
+
+        if type(action) == "table" then
+            local label = action.Label or action.Text or action.label
+            local callback = action.Callback or action.callback or action.Run
+
+            if type(label) == "string" and label:match("%S") and type(callback) == "function" then
+                actionLabel = string.sub(label, 1, 16)
+                actionCallback = callback
+            else
+                warn("[MoonLib] announcement action expects { Label = string, Callback = function } - ignored")
+            end
+        elseif action ~= nil then
+            warn("[MoonLib] announcement action expects a table { Label = ..., Callback = ... } - ignored")
+        end
+
+        local actionWidth = actionLabel and math.clamp(28 + #actionLabel * 7, 56, 148) or 0
+
         local resolvedTitle = title
 
         if resolvedTitle == nil or resolvedTitle == "" then
             resolvedTitle = defaultStateTitle(normalizedState)
+        end
+
+        local messageText = tostring(message or "")
+        local signature = normalizedState .. "\n" .. tostring(resolvedTitle) .. "\n" .. messageText
+        local coalesceNow = os.clock()
+        local createdAt = coalesceNow
+
+        for i = #recentToasts, 1, -1 do
+            if coalesceNow - recentToasts[i].at > 4 then
+                table.remove(recentToasts, i)
+            end
+        end
+
+        local coalescedInto = nil
+
+        for _, entry in ipairs(recentToasts) do
+            if entry.signature == signature and entry.toast and entry.toast.Parent then
+                coalescedInto = entry
+                break
+            end
+        end
+
+        if coalescedInto then
+            -- Same state + title + message fired again while the live
+            -- toast is still up: bump the counter, don't stack a new one.
+            coalescedInto.count = coalescedInto.count + 1
+            coalescedInto.at = coalesceNow
+
+            pcall(function()
+                if coalescedInto.messageLabel then
+                    coalescedInto.messageLabel.Text = messageText .. " ×" .. coalescedInto.count
+                end
+            end)
+
+            return coalescedInto.toast
         end
 
         toastOrder = toastOrder + 1
@@ -3697,6 +5119,19 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         addCorner(toast, 12)
         local stroke = addStroke(toast, accent, 2, 0.05)
+
+        -- Body sounds (ClickSound fires when the toast body is
+        -- pressed, Hover/Unhover on enter/leave). Options come from
+        -- the announce call (table form or trailing argument).
+        if type(toastOptions) == "table" then
+            local bodyOptions = toastOptions
+
+            if bodyOptions.ClickSound ~= nil or bodyOptions.HoverSound ~= nil
+                or bodyOptions.UnhoverSound ~= nil or bodyOptions.Tooltip ~= nil then
+                local toastBodyObject = {}
+                attachElementOptions(toastBodyObject, toast, toast, nil, bodyOptions)
+            end
+        end
 
         local iconCircle = create("Frame", {
             Name = "IconCircle",
@@ -3746,7 +5181,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             Parent = toast,
             BackgroundTransparency = 1,
             Position = UDim2.new(0, 68, 0, 11),
-            Size = UDim2.new(1, -110, 0, 19),
+            Size = UDim2.new(1, -110 - actionWidth, 0, 19),
             Font = Enum.Font.GothamBold,
             Text = tostring(resolvedTitle),
             TextColor3 = Theme.Text,
@@ -3761,18 +5196,18 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             Parent = toast,
             BackgroundTransparency = 1,
             Position = UDim2.new(0, 68, 0, 31),
-            Size = UDim2.new(1, -112, 0, 32),
+            Size = UDim2.new(1, -112 - actionWidth, 0, 32),
             ClipsDescendants = true,
             ZIndex = 501,
         })
 
-        create("TextLabel", {
+        local messageLabel = create("TextLabel", {
             Name = "Message",
             Parent = messageHolder,
             BackgroundTransparency = 1,
             Size = UDim2.new(1, 0, 1, 0),
             Font = Enum.Font.Gotham,
-            Text = tostring(message or ""),
+            Text = messageText,
             TextColor3 = Theme.SecondaryText,
             TextSize = 12,
             TextWrapped = true,
@@ -3827,15 +5262,108 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             makeTween(progress, duration, { Size = UDim2.new(0, 0, 0, 3) })
         end
 
+        -- Optional action pill, stacked under the dismiss button.
+        if actionLabel then
+            local actionButton = create("TextButton", {
+                Name = "Action",
+                Parent = toast,
+                BackgroundColor3 = accent,
+                BackgroundTransparency = 0.12,
+                BorderSizePixel = 0,
+                Position = UDim2.new(1, -12 - actionWidth, 0, 38),
+                Size = UDim2.new(0, actionWidth, 0, 22),
+                Font = Enum.Font.GothamBold,
+                Text = actionLabel,
+                TextColor3 = textColorFor(accent),
+                TextSize = 11,
+                AutoButtonColor = false,
+                ZIndex = 502,
+            })
+
+            addCorner(actionButton, 11)
+
+            local function dismissLatched()
+                local latched = true
+
+                pcall(function()
+                    latched = toast:GetAttribute("MoonDismiss") == true
+                end)
+
+                return latched
+            end
+
+            local actionHover = trackHover(actionButton, function(hovered)
+                if dismissLatched() then
+                    return
+                end
+
+                actionButton.BackgroundTransparency = hovered and 0 or 0.12
+            end)
+
+            actionButton.MouseEnter:Connect(function()
+                if dismissLatched() then
+                    actionHover.hovered = false
+                    return
+                end
+
+                actionHover.hovered = true
+                makeTween(actionButton, 0.12, { BackgroundTransparency = 0 })
+            end)
+
+            actionButton.MouseLeave:Connect(function()
+                if dismissLatched() then
+                    return
+                end
+
+                actionHover.hovered = false
+                makeTween(actionButton, 0.12, { BackgroundTransparency = 0.12 })
+            end)
+
+            actionButton.MouseButton1Click:Connect(function()
+                pcall(actionCallback)
+                dismissToast(toast, stroke, progress)
+            end)
+        end
+
         close.MouseButton1Click:Connect(function()
             dismissToast(toast, stroke, progress)
         end)
 
         if duration > 0 then
             task.delay(duration, function()
-                dismissToast(toast, stroke, progress)
+                -- Wall-clock floor: some runtimes (the smoke mock) fire
+                -- timers synchronously; Roblox fires them no earlier.
+                if os.clock() - createdAt >= duration - 0.5 then
+                    dismissToast(toast, stroke, progress)
+                end
             end)
         end
+
+        recentToasts[#recentToasts + 1] = {
+            signature = signature,
+            count = 1,
+            toast = toast,
+            messageLabel = messageLabel,
+            at = os.clock(),
+        }
+
+        if #recentToasts > 16 then
+            table.remove(recentToasts, 1)
+        end
+
+        -- One-off Sound on the call wins over the per-type default;
+        -- false silences this one.
+        local showSound = announceSounds[normalizedState]
+
+        if type(toastOptions) == "table" and toastOptions.Sound ~= nil then
+            if toastOptions.Sound == false then
+                showSound = nil
+            else
+                showSound = toastOptions.Sound
+            end
+        end
+
+        playSound(showSound)
 
         return toast
     end
@@ -3846,7 +5374,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:CreateTab(name, image, order)
         local tabName = tostring(name or "Tab")
-        local normalizedImage = normalizeImage(image)
+        local removeIcon = type(image) == "number" and tonumber(image) == -1
+        local normalizedImage = not removeIcon and normalizeImage(image) or nil
 
         local record = {}
         local Tab = {}
@@ -3869,21 +5398,54 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local tabStrokeRef = addStroke(TabButton, tabStroke.Color, tabStroke.Thickness, tabStroke.Transparency)
         table.insert(tabStrokeRefs, tabStrokeRef)
 
-        local iconObject, iconKind = buildIcon(
-            TabButton,
-            normalizedImage,
-            UDim2.new(0, 20, 0, 20),
-            UDim2.new(0, 12, 0.5, -10),
-            7,
-            Theme.MutedText
-        )
+        local iconObject
 
-        if not iconObject then
-            iconObject = create("TextLabel", {
-                Name = "Icon",
+        if removeIcon then
+            iconObject = nil
+        else
+            iconObject = buildIcon(
+                TabButton,
+                normalizedImage,
+                UDim2.new(0, 20, 0, 20),
+                UDim2.new(0, 12, 0.5, -10),
+                7,
+                Theme.MutedText
+            )
+
+            if not iconObject then
+                iconObject = create("TextLabel", {
+                    Name = "Icon",
+                    Parent = TabButton,
+                    BackgroundTransparency = 1,
+                    Position = UDim2.new(0, 12, 0.5, -10),
+                    Size = UDim2.new(0, 20, 0, 20),
+                    Font = Enum.Font.GothamBold,
+                    Text = string.upper(string.sub(tabName, 1, 1)),
+                    TextColor3 = Theme.MutedText,
+                    TextSize = 14,
+                    TextXAlignment = Enum.TextXAlignment.Center,
+                    TextYAlignment = Enum.TextYAlignment.Center,
+                    ZIndex = 7,
+                })
+            end
+        end
+
+        -- Rail-mode letter fallback for icon-less tabs (hidden
+        -- otherwise; "no icon" is preserved while expanded). Lazily
+        -- created so Tab:SetTabIcon(-1) can add one later.
+        local RailLetter = nil
+        local collapseRef = nil
+
+        local function ensureRailLetter()
+            if RailLetter then
+                return RailLetter
+            end
+
+            RailLetter = create("TextLabel", {
+                Name = "RailLetter",
                 Parent = TabButton,
                 BackgroundTransparency = 1,
-                Position = UDim2.new(0, 12, 0.5, -10),
+                Position = UDim2.new(0.5, -10, 0.5, -10),
                 Size = UDim2.new(0, 20, 0, 20),
                 Font = Enum.Font.GothamBold,
                 Text = string.upper(string.sub(tabName, 1, 1)),
@@ -3892,15 +5454,26 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 TextXAlignment = Enum.TextXAlignment.Center,
                 TextYAlignment = Enum.TextYAlignment.Center,
                 ZIndex = 7,
+                Visible = false,
             })
+
+            if collapseRef then
+                collapseRef.railLetter = RailLetter
+            end
+
+            return RailLetter
+        end
+
+        if iconObject == nil then
+            ensureRailLetter()
         end
 
         local TabTitle = create("TextLabel", {
             Name = "TabTitle",
             Parent = TabButton,
             BackgroundTransparency = 1,
-            Position = UDim2.new(0, 42, 0, 0),
-            Size = UDim2.new(1, -52, 1, 0),
+            Position = UDim2.new(0, iconObject and 42 or 12, 0, 0),
+            Size = UDim2.new(1, iconObject and -52 or -22, 1, 0),
             Font = Enum.Font.GothamBold,
             Text = tabName,
             TextColor3 = Theme.SecondaryText,
@@ -3909,6 +5482,173 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             TextTruncate = Enum.TextTruncate.AtEnd,
             ZIndex = 7,
         })
+
+        -- Tab badge: number count (caps at "9+", hidden at 0/nil),
+        -- asset-like string -> round image badge, anything else ->
+        -- small text pill (max 8 chars).
+        local badgeFrame = create("Frame", {
+            Name = "Badge",
+            Parent = TabButton,
+            BackgroundColor3 = Theme.BadgeColor,
+            ThemeKey = "BadgeColor",
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -3, 0.5, 0),
+            Size = UDim2.new(0, 18, 0, 18),
+            Visible = false,
+            ZIndex = 8,
+        })
+
+        addCorner(badgeFrame, 9)
+
+        local badgeText = create("TextLabel", {
+            Name = "BadgeText",
+            Parent = badgeFrame,
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 1, 0),
+            Font = Enum.Font.Gotham,
+            Text = "1",
+            TextColor3 = Theme.BadgeTextColor,
+            ThemeKey = "BadgeTextColor",
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            ZIndex = 9,
+        })
+
+        local badgeImage = create("ImageLabel", {
+            Name = "BadgeImage",
+            Parent = badgeFrame,
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 1, 0),
+            Image = "",
+            ScaleType = Enum.ScaleType.Fit,
+            ZIndex = 9,
+            Visible = false,
+        })
+
+        addCorner(badgeImage, 9)
+
+        -- Renders record.Badge in the right mode for the current
+        -- sidebar state (expanded pill/count vs collapsed corner dot).
+        -- Also used by Window:SetSidebarCollapsed to re-style live.
+        collapseRef = {
+            button = TabButton,
+            icon = iconObject,
+            railLetter = RailLetter,
+            title = TabTitle,
+            updateBadge = function()
+                return record.UpdateBadge()
+            end,
+        }
+        table.insert(sidebarCollapseRefs, collapseRef)
+
+        function record.UpdateBadge()
+            local value = record.Badge
+
+            if value == nil or value == 0 then
+                badgeFrame.Visible = false
+                return true
+            end
+
+            badgeFrame.Visible = true
+
+            -- Collapsed rail: every badge collapses to a small
+            -- corner dot (no count/text/image), same information
+            -- density as the toggle dot on the sidebar edge.
+            if sidebarCollapsed then
+                badgeFrame.AnchorPoint = Vector2.new(1, 0)
+                badgeFrame.Position = UDim2.new(1, -2, 0, 2)
+                badgeFrame.Size = UDim2.new(0, 12, 0, 12)
+                badgeText.Visible = false
+                badgeImage.Visible = false
+                return true
+            end
+
+            badgeFrame.AnchorPoint = Vector2.new(1, 0.5)
+            badgeFrame.Position = UDim2.new(1, -3, 0.5, 0)
+
+            if type(value) == "number" then
+                local n = math.floor(tonumber(value) or 0)
+
+                if n <= 0 then
+                    badgeFrame.Visible = false
+                    return true
+                end
+
+                badgeFrame.Size = UDim2.new(0, 18, 0, 18)
+                badgeText.Visible = true
+                badgeImage.Visible = false
+                badgeText.Text = n > 9 and "9+" or tostring(n)
+                return true
+            end
+
+            local image = normalizeImage(value)
+
+            if isAssetLike(image) then
+                badgeFrame.Size = UDim2.new(0, 18, 0, 18)
+                badgeText.Visible = false
+                badgeImage.Visible = true
+                badgeImage.Image = image
+                return true
+            end
+
+            local text = tostring(value):sub(1, 8)
+            badgeFrame.Size = UDim2.new(0, math.max(18, 12 + #text * 7), 0, 18)
+            badgeText.Visible = true
+            badgeImage.Visible = false
+            badgeText.Text = text
+            return true
+        end
+
+        function Tab:SetBadge(value)
+            if value == nil then
+                record.Badge = nil
+                return record.UpdateBadge()
+            end
+
+            if type(value) == "number" then
+                local n = value
+
+                if n ~= n or n < 0 then
+                    n = 0
+                end
+
+                n = math.floor(n)
+                record.Badge = n > 0 and n or nil
+                return record.UpdateBadge()
+            end
+
+            if type(value) == "string" then
+                if value == "" then
+                    record.Badge = nil
+                    return record.UpdateBadge()
+                end
+
+                if value:match("^%d+$") then
+                    local n = tonumber(value)
+                    record.Badge = (n ~= nil and n > 0) and n or nil
+                    return record.UpdateBadge()
+                end
+
+                local image = normalizeImage(value)
+
+                if isAssetLike(image) then
+                    record.Badge = image
+                    return record.UpdateBadge()
+                end
+
+                record.Badge = value:sub(1, 8)
+                return record.UpdateBadge()
+            end
+
+            return false
+        end
+
+        function Tab:GetBadge()
+            return record.Badge
+        end
+
 
         local Page = create("ScrollingFrame", {
             Name = tabName .. "Page",
@@ -3946,7 +5686,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         })
 
         record.Name = tabName
-        record.Image = normalizedImage
+        record.Image = removeIcon and -1 or normalizedImage
         record.Subtitle = ""
         record.Button = TabButton
         record.Page = Page
@@ -3996,12 +5736,37 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         end
 
         function Tab:SetTabIcon(newImage)
-            local newNormalized = normalizeImage(newImage)
+            local removeIcon = type(newImage) == "number" and tonumber(newImage) == -1
+            local newNormalized = not removeIcon and normalizeImage(newImage) or nil
 
-            record.Image = newNormalized
+            record.Image = removeIcon and -1 or newNormalized
 
             if iconObject and iconObject.Parent then
                 iconObject:Destroy()
+                iconObject = nil
+            end
+
+            if collapseRef then
+                collapseRef.icon = nil
+            end
+
+            if removeIcon then
+                ensureRailLetter()
+
+                TabTitle.Position = UDim2.new(0, 12, 0, 0)
+                TabTitle.Size = UDim2.new(1, -22, 1, 0)
+
+                if sidebarCollapsed then
+                    TabTitle.Visible = false
+
+                    if RailLetter then
+                        RailLetter.Visible = true
+                    end
+                else
+                    TabTitle.Visible = true
+                end
+
+                return true
             end
 
             local rebuilt = buildIcon(
@@ -4032,6 +5797,24 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 })
             end
 
+            if collapseRef then
+                collapseRef.icon = iconObject
+            end
+
+            if RailLetter then
+                RailLetter.Visible = false
+            end
+
+            if sidebarCollapsed then
+                TabTitle.Visible = false
+                iconObject.Position = UDim2.new(0.5, -10, 0.5, -10)
+            else
+                TabTitle.Visible = true
+            end
+
+            TabTitle.Position = UDim2.new(0, 42, 0, 0)
+            TabTitle.Size = UDim2.new(1, -52, 1, 0)
+
             return true
         end
 
@@ -4058,7 +5841,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return instance
         end
 
-        function Tab:CreateLabel(text, itemOrder, color)
+        function Tab:CreateLabel(text, itemOrder, color, options)
             local Label = create("TextLabel", {
                 Name = "Label",
                 Parent = Page,
@@ -4073,10 +5856,12 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 ZIndex = 7,
             })
 
-            return finish(Label)
+            finish(Label)
+
+            return makeElementHandle(Label, options)
         end
 
-        function Tab:CreateHeader(headerText, subtitle, itemOrder)
+        function Tab:CreateHeader(headerText, subtitle, itemOrder, options)
             local Header = create("Frame", {
                 Name = "SectionHeader",
                 Parent = Page,
@@ -4118,10 +5903,12 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 })
             end
 
-            return finish(Header)
+            finish(Header)
+
+            return makeElementHandle(Header, options)
         end
 
-        function Tab:CreateInfoCard(cardTitle, description, accentColor, itemOrder)
+        function Tab:CreateInfoCard(cardTitle, description, accentColor, itemOrder, options)
             local accent = accentColor or Theme.Blue
 
             local Card = create("Frame", {
@@ -4180,10 +5967,12 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 ZIndex = 8,
             })
 
-            return finish(Card)
+            finish(Card)
+
+            return makeElementHandle(Card, options)
         end
 
-        function Tab:CreateStatCard(statTitle, statValue, accentColor, itemOrder)
+        function Tab:CreateStatCard(statTitle, statValue, accentColor, itemOrder, options)
             local accent = accentColor or Theme.Blue
 
             local Card = create("Frame", {
@@ -4227,10 +6016,12 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 ZIndex = 8,
             })
 
-            return finish(Card)
+            finish(Card)
+
+            return makeElementHandle(Card, options, nil, nil, "Value")
         end
 
-        function Tab:CreateButton(text, callback, customColor, itemOrder)
+        function Tab:CreateButton(text, callback, customColor, itemOrder, options)
             local baseColor = customColor or Theme.Card
             local textColor = textColorFor(baseColor)
 
@@ -4258,6 +6049,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 customColor and 0.18 or 0.35
             )
 
+            local buttonHandle = makeElementHandle(Button, options)
+
             local buttonHover = trackHover(Button, function(hovered)
                 if hovered then
                     Button.BackgroundColor3 = hoverColorFor(customColor or Theme.Card)
@@ -4281,16 +6074,14 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             end)
 
 
-            Button.MouseButton1Click:Connect(function()
-                if callback then
-                    callback()
-                end
-            end)
+            Button.MouseButton1Click:Connect(gatedCallback(buttonHandle, callback))
 
-            return finish(Button)
+            finish(Button)
+
+            return buttonHandle
         end
 
-        function Tab:CreateDangerButton(text, callback, itemOrder)
+        function Tab:CreateDangerButton(text, callback, itemOrder, options)
             -- Two-step confirmation for destructive actions: the first
             -- click ARMS the button (red, "click again to confirm");
             -- the second click within 3 seconds fires for real. A
@@ -4361,6 +6152,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 end
             end
 
+            local dangerHandle = makeElementHandle(Button, options)
+
             Button.MouseEnter:Connect(function()
                 hovered = true
                 visual()
@@ -4369,7 +6162,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 hovered = false
                 visual()
             end)
-            Button.MouseButton1Click:Connect(function()
+            Button.MouseButton1Click:Connect(gatedCallback(dangerHandle, function()
                 if armed then
                     setArmed(false)
 
@@ -4379,12 +6172,14 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 else
                     setArmed(true)
                 end
-            end)
+            end))
 
-            return finish(Button)
+            finish(Button)
+
+            return dangerHandle
         end
 
-        function Tab:CreateProgress(title, subtitle, itemOrder, customColor)
+        function Tab:CreateProgress(title, subtitle, itemOrder, customColor, lifetime, options)
             -- Labeled async status row with an animated bar. Drive it
             -- from your own code:
             --   :SetValue(0-1)        determinate (tweened fill)
@@ -4392,8 +6187,13 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             --   :SetSubtitle(s)       update the helper text
             --   :GetValue()           current 0-1 value
             --   :Done(finalText?)     full bar, success green
-            --   :Destroy()
+            --   :Destroy()            force-remove this row right now
+            --   lifetime (param)      seconds until the row removes
+            --                         itself; 0/nil = stays until
+            --                         you destroy it or it's Done
             local accent = customColor or Theme.Blue
+            local lifetimeSeconds = tonumber(lifetime) or 0
+            local lifetimeCreatedAt = os.clock()
             local destroyed = false
             local indeterminate = false
             local pulseElapsed = 0
@@ -4492,6 +6292,33 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
                 pcall(function()
                     Fill.Position = UDim2.new(0, 0, 0, 0)
+                end)
+            end
+
+            local function fadeOutAndDestroy()
+                destroyed = true
+                indeterminate = false
+                stopPulse()
+
+                pcall(function()
+                    makeTween(Progress, 0.22, { BackgroundTransparency = 1 })
+
+                    for _, descendant in ipairs(Progress:GetDescendants()) do
+                        if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+                            makeTween(descendant, 0.2, { TextTransparency = 1 })
+                            makeTween(descendant, 0.2, { BackgroundTransparency = 1 })
+                        elseif descendant:IsA("UIStroke") then
+                            makeTween(descendant, 0.2, { Transparency = 1 })
+                        elseif descendant:IsA("Frame") then
+                            makeTween(descendant, 0.2, { BackgroundTransparency = 1 })
+                        end
+                    end
+                end)
+
+                task.delay(0.25, function()
+                    pcall(function()
+                        Progress:Destroy()
+                    end)
                 end)
             end
 
@@ -4594,12 +6421,24 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 return true
             end
 
+            if lifetimeSeconds > 0 then
+                task.delay(lifetimeSeconds, function()
+                    -- Wall-clock floor: runtimes that fire timers
+                    -- synchronously must not nuke fresh rows.
+                    if not destroyed and os.clock() - lifetimeCreatedAt >= lifetimeSeconds - 0.5 then
+                        fadeOutAndDestroy()
+                    end
+                end)
+            end
+
+            attachElementOptions(ProgressObj, Progress, Progress, nil, options)
+
             finish(Progress)
 
             return ProgressObj
         end
 
-        function Tab:CreateToggle(text, default, callback, itemOrder, customColor)
+        function Tab:CreateToggle(text, default, callback, itemOrder, customColor, options)
             local toggled = default == true
             local baseColor = customColor or Theme.Card
 
@@ -4672,8 +6511,11 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             })
 
             local function updateToggle()
+                -- Disabled (off) keeps the muted Secondary tint; enabled
+                -- (on) switches to the live accent so the control follows
+                -- the primary color like everything else derived from it.
                 makeTween(Switch, 0.13, {
-                    BackgroundColor3 = toggled and Theme.Secondary or Theme.PanelLight,
+                    BackgroundColor3 = toggled and Theme.Blue or Theme.Secondary,
                 })
 
                 makeTween(Knob, 0.13, {
@@ -4704,6 +6546,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             local ToggleObject = {
                 Frame = ToggleFrame,
             }
+
+            attachElementOptions(ToggleObject, ToggleFrame, ToggleFrame, { ClickRegion }, options)
 
             function ToggleObject:GetValue()
                 return toggled
@@ -4736,7 +6580,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return ToggleObject
         end
 
-        function Tab:CreateSlider(text, defaultState, callback, defaultValue, minimum, maximum, itemOrder, customColor)
+        function Tab:CreateSlider(text, defaultState, callback, defaultValue, minimum, maximum, itemOrder, customColor, options)
             local minValue = tonumber(minimum) or 0
             local maxValue = tonumber(maximum) or 100
 
@@ -4943,6 +6787,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 Frame = SliderFrame,
             }
 
+            attachElementOptions(SliderObject, SliderFrame, SliderFrame, nil, options)
+
             function SliderObject:GetValue()
                 return currentValue
             end
@@ -4979,7 +6825,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return SliderObject
         end
 
-        function Tab:CreateTextbox(text, placeholder, callback, itemOrder, customColor, defaultValue)
+        function Tab:CreateTextbox(text, placeholder, callback, itemOrder, customColor, defaultValue, options)
             local baseColor = customColor or Theme.Card
 
             local TextboxFrame = create("Frame", {
@@ -5070,6 +6916,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 Input = Input,
             }
 
+            attachElementOptions(TextboxObject, TextboxFrame, TextboxFrame, nil, options)
+
             function TextboxObject:GetValue()
                 return Input.Text
             end
@@ -5107,7 +6955,324 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return TextboxObject
         end
 
-        function Tab:CreateDropdown(text, options, callback, itemOrder, customColor, multiSelect)
+        -- Keybind capture control. Click the bind chip to enter
+        -- "Press a key" mode; the next key press binds (modifier
+        -- keys are skipped, Escape or clicking again cancels).
+        --   :GetKey()                      -> Enum.KeyCode | nil
+        --   :SetKey(keyOrNil, callCallback?)
+        --   :SetEnabled(bool) / :IsEnabled()  dims the row; while
+        --      disabled presses and captures are ignored
+        --   :Destroy()
+        -- plus the shared options-table sounds/tooltip and the
+        -- :SetClickSound/:SetHoverSound/:SetUnhoverSound/:SetTooltip
+        -- methods from every element.
+        function Tab:CreateKeybind(text, defaultKey, callback, itemOrder, options)
+            local key = nil
+            local listening = false
+            local enabled = true
+            local destroyed = false
+            local inputConnection = nil
+
+            local function isValidKeyCode(value)
+                return typeof(value) == "EnumItem" and value.EnumType == Enum.KeyCode
+            end
+
+            if isValidKeyCode(defaultKey) then
+                key = defaultKey
+            elseif defaultKey ~= nil then
+                warn("[MoonLib] CreateKeybind defaultKey expects an Enum.KeyCode - ignoring")
+            end
+
+            local MODIFIER_KEYS = {
+                LeftControl = true,
+                RightControl = true,
+                LeftShift = true,
+                RightShift = true,
+                LeftAlt = true,
+                RightAlt = true,
+            }
+
+            local function isModifier(keyCode)
+                local name = tostring(keyCode and keyCode.Name or "")
+
+                return MODIFIER_KEYS[name] == true
+            end
+
+            local Row = create("Frame", {
+                Name = "Keybind",
+                Parent = Page,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0,
+                ZIndex = 7,
+            })
+
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+
+            local TitleLabel = create("TextLabel", {
+                Name = "Title",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0),
+                Size = UDim2.new(1, -190, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = tostring(text),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+
+            local UnbindButton = create("TextButton", {
+                Name = "Unbind",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -124, 0.5, 0),
+                Size = UDim2.new(0, 26, 0, 26),
+                Font = Enum.Font.GothamBold,
+                Text = "×",
+                TextColor3 = Theme.MutedText,
+                TextSize = 17,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+
+            local BindButton = create("TextButton", {
+                Name = "Bind",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0, 104, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = key and tostring(key.Name) or "Unbound",
+                TextColor3 = Theme.Text,
+                TextSize = 12,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+
+            addCorner(BindButton, 7)
+            addStroke(BindButton, Theme.ElementStroke, 1, 0.35)
+
+            local bindHover = trackHover(BindButton, function(hovered)
+                if listening then
+                    return
+                end
+
+                BindButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+            end)
+
+            BindButton.MouseEnter:Connect(function()
+                bindHover.hovered = true
+
+                if not listening then
+                    makeTween(BindButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) })
+                end
+            end)
+            BindButton.MouseLeave:Connect(function()
+                bindHover.hovered = false
+
+                if not listening then
+                    makeTween(BindButton, 0.12, { BackgroundColor3 = Theme.PanelLight })
+                end
+            end)
+
+            local unbindHover = trackHover(UnbindButton, function(hovered)
+                UnbindButton.TextColor3 = hovered and Theme.Text or Theme.MutedText
+            end)
+
+            UnbindButton.MouseEnter:Connect(function()
+                unbindHover.hovered = true
+                UnbindButton.TextColor3 = Theme.Text
+            end)
+            UnbindButton.MouseLeave:Connect(function()
+                unbindHover.hovered = false
+                UnbindButton.TextColor3 = Theme.MutedText
+            end)
+
+            local function render()
+                if listening then
+                    BindButton.Text = "Press a key…"
+                    BindButton.BackgroundColor3 = Theme.Secondary
+                    BindButton.TextColor3 = textColorFor(Theme.Secondary)
+                else
+                    BindButton.Text = key and tostring(key.Name) or "Unbound"
+                    BindButton.BackgroundColor3 = Theme.PanelLight
+                    BindButton.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                end
+
+                BindButton.BackgroundTransparency = enabled and 0 or 0.45
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                UnbindButton.TextColor3 = enabled and Theme.MutedText or Theme.Border
+            end
+
+            local function stopListening()
+                listening = false
+
+                if inputConnection then
+                    pcall(function()
+                        inputConnection:Disconnect()
+                    end)
+
+                    inputConnection = nil
+                end
+
+                render()
+            end
+
+            local function beginListening()
+                if not enabled or destroyed or listening then
+                    return
+                end
+
+                listening = true
+                render()
+
+                inputConnection = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+                    if destroyed then
+                        return
+                    end
+
+                    -- Never capture keys while the game has already
+                    -- processed the press (chat box, other textboxes).
+                    if gameProcessed == true then
+                        return
+                    end
+
+                    local keyCode = input and input.KeyCode
+
+                    if not keyCode or not isValidKeyCode(keyCode) then
+                        return
+                    end
+
+                    if tostring(keyCode.Name) == "Escape" then
+                        stopListening()
+                        return
+                    end
+
+                    if isModifier(keyCode) then
+                        -- Keep listening; a bare modifier is never a bind.
+                        return
+                    end
+
+                    key = keyCode
+                    stopListening()
+
+                    if callback then
+                        pcall(callback, key)
+                    end
+                end)
+            end
+
+            BindButton.MouseButton1Click:Connect(function()
+                if listening then
+                    stopListening()
+                else
+                    beginListening()
+                end
+            end)
+
+            UnbindButton.MouseButton1Click:Connect(function()
+                if not enabled then
+                    return
+                end
+
+                if listening then
+                    stopListening()
+                end
+
+                key = nil
+                render()
+
+                if callback then
+                    pcall(callback, nil)
+                end
+            end)
+
+            local KeybindObject = {
+                Frame = Row,
+            }
+
+            function KeybindObject:GetKey()
+                return key
+            end
+
+            function KeybindObject:SetKey(newKey, callCallback)
+                if newKey ~= nil and not isValidKeyCode(newKey) then
+                    warn("[MoonLib] Keybind SetKey expects an Enum.KeyCode value or nil")
+                    return false
+                end
+
+                if listening then
+                    stopListening()
+                end
+
+                key = newKey
+                render()
+
+                if callCallback and callback then
+                    pcall(callback, key)
+                end
+
+                return true
+            end
+
+            function KeybindObject:IsEnabled()
+                return enabled
+            end
+
+            function KeybindObject:SetEnabled(value)
+                enabled = value == true
+
+                if not enabled and listening then
+                    stopListening()
+                end
+
+                render()
+                return enabled
+            end
+
+            function KeybindObject:SetBinding(newKey, callCallback)
+                return self:SetKey(newKey, callCallback)
+            end
+
+            function KeybindObject:Destroy()
+                destroyed = true
+
+                if inputConnection then
+                    pcall(function()
+                        inputConnection:Disconnect()
+                    end)
+
+                    inputConnection = nil
+                end
+
+                pcall(function()
+                    if self._tooltip then
+                        self._tooltip:Destroy()
+                    end
+                end)
+
+                Row:Destroy()
+                return true
+            end
+
+            attachElementOptions(KeybindObject, Row, BindButton, { BindButton, UnbindButton }, options)
+
+            render()
+            finish(Row)
+
+            return KeybindObject
+        end
+
+        function Tab:CreateDropdown(text, options, callback, itemOrder, customColor, multiSelect, optionsTable)
             assert(
                 type(options) == "table" or type(options) == "function",
                 "MoonLib CreateDropdown options must be a table or a function returning a table"
@@ -5284,15 +7449,36 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 end
             end
 
-            local function refreshOption(option)
+            -- Single writer for an option button's colors. Reads the
+            -- option's hover flag so theme refreshes (refreshDynamic /
+            -- refreshAllHovers) never clobber the hover state: a hovered
+            -- button keeps the hover palette (BlueLight/CardHover) with the
+            -- CURRENT theme values instead of snapping back to the base
+            -- colors. Also cancels any in-flight hover tween so a stale
+            -- tween can never override a finished MouseLeave/refresh.
+            local function applyOptionColor(option)
                 local button = optionButtons[option]
 
                 if not button then
                     return
                 end
 
-                button.BackgroundColor3 = option.Selected and Theme.Blue or Theme.PanelLight
-                button.TextColor3 = option.Selected and textColorFor(Theme.Blue) or Theme.Text
+                cancelTweens(button)
+
+                local hovered = option.Hovered == true
+                local background
+                local text
+
+                if option.Selected then
+                    background = hovered and Theme.BlueLight or Theme.Blue
+                    text = textColorFor(background)
+                else
+                    background = hovered and Theme.CardHover or Theme.PanelLight
+                    text = Theme.Text
+                end
+
+                button.BackgroundColor3 = background
+                button.TextColor3 = text
             end
 
             local function getOptionsHeight()
@@ -5411,15 +7597,13 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     optionButtons[option] = OptionButton
 
                     local optionHover = trackHover(OptionButton, function(hovered)
-                        if hovered then
-                            OptionButton.BackgroundColor3 = option.Selected and Theme.BlueLight or Theme.CardHover
-                        else
-                            refreshOption(option)
-                        end
+                        option.Hovered = hovered
+                        applyOptionColor(option)
                     end)
 
                     OptionButton.MouseEnter:Connect(function()
                         optionHover.hovered = true
+                        option.Hovered = true
                         makeTween(OptionButton, 0.12, {
                             BackgroundColor3 = option.Selected and Theme.BlueLight or Theme.CardHover,
                         })
@@ -5427,7 +7611,11 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
                     OptionButton.MouseLeave:Connect(function()
                         optionHover.hovered = false
-                        refreshOption(option)
+                        option.Hovered = false
+                        -- Cancels the in-flight MouseEnter tween (via
+                        -- applyOptionColor) so the final color is the
+                        -- current-theme base, not a stale tween target.
+                        applyOptionColor(option)
                     end)
 
                     registerDynamicRefresher(function()
@@ -5435,7 +7623,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                             return false
                         end
 
-                        refreshOption(option)
+                        applyOptionColor(option)
                         return true
                     end)
 
@@ -5452,7 +7640,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                         end
 
                         for _, other in ipairs(sortedOptions) do
-                            refreshOption(other)
+                            applyOptionColor(other)
                         end
 
                         refreshHeader()
@@ -5460,7 +7648,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                         fireCallback()
                     end)
 
-                    refreshOption(option)
+                    applyOptionColor(option)
                 end
 
                 refreshHeader()
@@ -5503,6 +7691,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 Frame = DropdownFrame,
             }
 
+            attachElementOptions(DropdownObject, DropdownFrame, Header, { Header }, optionsTable)
+
             function DropdownObject:GetValue()
                 local names = getSelection()
 
@@ -5543,7 +7733,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             function DropdownObject:Clear(callCallback)
                 for _, option in ipairs(sortedOptions) do
                     option.Selected = false
-                    refreshOption(option)
+                    applyOptionColor(option)
                 end
 
                 refreshHeader()
@@ -5586,7 +7776,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 end
 
                 for _, option in ipairs(sortedOptions) do
-                    refreshOption(option)
+                    applyOptionColor(option)
                 end
 
                 refreshHeader()
@@ -5649,7 +7839,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         -- In-page announcement banner. Colors follow the same rules as
         -- toasts: Info = accent, Success/Warn/Error forced.
-        function Tab:CreateAnnouncement(annTitle, message, state, itemOrder, color, icon)
+        function Tab:CreateAnnouncement(annTitle, message, state, itemOrder, color, icon, options)
             local customAccent = color
             local currentState = normalizeAnnouncementState(state)
             local accent = announceAccent(currentState, customAccent)
@@ -5917,6 +8107,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
             AnnouncementObject.Destroy = AnnouncementObject.Dismiss
 
+            attachElementOptions(AnnouncementObject, Banner, Banner, nil, options)
+
             DismissButton.MouseButton1Click:Connect(function()
                 AnnouncementObject:Dismiss()
             end)
@@ -5926,7 +8118,26 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             return AnnouncementObject
         end
 
+        record.TabObject = Tab
+
         return Tab
+    end
+
+    -- Find a tab created by Window:CreateTab, by name (case-insensitive).
+    -- Useful for spawning elements on another tab:
+    --   local Logs = Window:GetTab("Logs")
+    --   Logs:CreateProgress("Banning...", "0/20", nil, nil, 8)
+    function Window:GetTab(name)
+        local wanted = tostring(name or ""):lower()
+
+        for _, record in ipairs(tabs) do
+            if tostring(record.Name):lower() == wanted then
+                return record.TabObject
+            end
+        end
+
+        warn("[MoonLib] No tab named '" .. tostring(name) .. "'")
+        return nil
     end
 
     -- =================================================
@@ -6012,6 +8223,86 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     function Window:GetWindowScale()
         return windowScaleValue
     end
+
+    -- Collapsible sidebar (icon rail). Sidebar, its divider and the
+    -- content area tween to the rail width; tab labels and the
+    -- window title hide, badges collapse to corner dots (see
+    -- record.UpdateBadge), the user card collapses to avatar +
+    -- status dot, and icon-less tabs show their first letter.
+    local function applySidebarCollapse(collapsed)
+        local width = collapsed and SIDEBAR_RAIL_WIDTH or SIDEBAR_WIDTH
+        local x = width + PADDING
+
+        makeTween(Sidebar, 0.22, { Size = UDim2.new(0, width, 1, 0) })
+        makeTween(SidebarDivider, 0.22, { Position = UDim2.new(0, width, 0, 18) })
+        makeTween(ContentArea, 0.22, {
+            Position = UDim2.new(0, x, 0, 0),
+            Size = UDim2.new(1, -(x + PADDING), 1, 0),
+        })
+
+        SidebarToggle.Text = collapsed and "›" or "‹"
+        WindowTitle.Visible = not collapsed
+
+        for _, ref in ipairs(sidebarCollapseRefs) do
+            if ref.title then
+                ref.title.Visible = not collapsed
+            end
+
+            if ref.icon then
+                ref.icon.Position = collapsed
+                    and UDim2.new(0.5, -10, 0.5, -10)
+                    or UDim2.new(0, 12, 0.5, -10)
+            end
+
+            if ref.railLetter then
+                ref.railLetter.Visible = collapsed and ref.icon == nil
+            end
+
+            if ref.updateBadge then
+                pcall(ref.updateBadge)
+            end
+        end
+
+        UserNameLabel.Visible = not collapsed
+        UserRoleLabel.Visible = not collapsed
+
+        AvatarHolder.Position = collapsed
+            and UDim2.new(0.5, -19, 0.5, -19)
+            or UDim2.new(0, 10, 0.5, -19)
+
+        LogoIcon.Position = collapsed
+            and UDim2.new(0.5, -19, 0, 15)
+            or UDim2.new(0, 18, 0, 15)
+
+        LogoImage.Position = collapsed
+            and UDim2.new(0.5, -19, 0, 15)
+            or UDim2.new(0, 18, 0, 15)
+    end
+
+    function Window:SetSidebarCollapsed(collapsed)
+        local value = collapsed == true
+
+        if sidebarCollapsed == value then
+            return true
+        end
+
+        sidebarCollapsed = value
+        applySidebarCollapse(sidebarCollapsed)
+
+        return true
+    end
+
+    function Window:GetSidebarCollapsed()
+        return sidebarCollapsed
+    end
+
+    function Window:ToggleSidebar()
+        return Window:SetSidebarCollapsed(not sidebarCollapsed)
+    end
+
+    SidebarToggle.MouseButton1Click:Connect(function()
+        Window:ToggleSidebar()
+    end)
 
     -- Granular user card controls.
     function Window:SetProfileName(name)
@@ -6163,9 +8454,9 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         return false
     end
 
-    -- Tab switch animation style: "Fade" (default), "Drop-In", "Pop"
-    -- or "None". "Jump" and "Slide" were removed in 2.6.0 (they fall
-    -- back to Fade).
+    -- Tab switch animation style: "Fade" (default), "Drop-In", "Pop",
+    -- "Focus", "Ripple" or "None". "Jump" and "Slide" were removed in
+    -- 2.6.0 (they fall back to Fade).
     local transitionFallbackWarned = false
 
     function Window:SetTabTransition(style)
@@ -6177,6 +8468,10 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             tabTransition = "Drop-In"
         elseif value == "pop" or value == "pop-in" or value == "pop_in" or value == "spring" then
             tabTransition = "Pop"
+        elseif value == "focus" or value == "focus-in" or value == "focusin" then
+            tabTransition = "Focus"
+        elseif value == "ripple" or value == "centerout" or value == "center-out" or value == "center_out" then
+            tabTransition = "Ripple"
         elseif value == "jump" or value == "slide" then
             -- Jump (and its former name, Slide) was removed; fall back to
             -- Fade so existing configs keep working.
@@ -6189,7 +8484,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         elseif value == "none" or value == "off" or value == "disabled" then
             tabTransition = "None"
         else
-            warn("[MoonLib] SetTabTransition expects 'Fade', 'Drop-In', 'Pop' or 'None'")
+            warn("[MoonLib] SetTabTransition expects 'Fade', 'Drop-In', 'Pop', 'Focus', 'Ripple' or 'None'")
             return false
         end
 
@@ -6198,6 +8493,191 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:GetTabTransition()
         return tabTransition
+    end
+
+    -- Outer border animation (the UIStroke on the window frame).
+    -- SetOuterColorAnimation(colorSequence, animationType, options?)
+    -- where options is { Speed = Hz, Thickness = px }:
+    --   animationType: "Wave" (the gradient rotates around the frame)
+    --                  or "Heartbeat" (double-thump lub-dub: rest is a
+    --                  fully visible stroke at the configured Thickness;
+    --                  Transparency surges to opaque and Thickness swells
+    --                  from the base px by 1.6 on each beat).
+    --   Speed:     cycle rate in Hz -- default 1 (one cycle/second).
+    --   Thickness: base stroke width in pixels -- Wave keeps it static;
+    --              Heartbeat surges from it and returns to it. Defaults
+    --              to whatever the static window stroke uses (1px).
+    -- Passing nil (or AnimationType "None"/"Off"/"Disabled") stops the
+    -- animation and restores the static BrightBorder stroke exactly.
+    -- GetOuterColorAnimation() returns { ColorSequence=, AnimationType=,
+    -- Speed=, Thickness= } or nil while off; GetOuterColorAnimationSpeed()
+    -- returns the configured rate (default 1).
+    function Window:SetOuterColorAnimation(colorSequence, animationType, speedOptions)
+        if destroyed then
+            return false
+        end
+
+        local rawType = animationType == nil and nil or string.lower(tostring(animationType))
+        local disable = rawType == "none"
+            or rawType == "off"
+            or rawType == "disabled"
+            or rawType == "nil"
+            or (rawType == nil and colorSequence == nil)
+
+        if disable then
+            stopOuterColorAnimation()
+            return true
+        end
+
+        if rawType == nil then
+            warn("[MoonLib] SetOuterColorAnimation expects an animation type: 'Wave', 'Heartbeat' or 'None'")
+            return false
+        end
+
+        local mode
+
+        if rawType == "wave" then
+            mode = "Wave"
+        elseif rawType == "heartbeat" or rawType == "beat" or rawType == "pulse" then
+            mode = "Heartbeat"
+        else
+            warn("[MoonLib] SetOuterColorAnimation expects 'Wave', 'Heartbeat' or 'None'")
+            return false
+        end
+
+        if typeof(colorSequence) ~= "ColorSequence" then
+            warn("[MoonLib] SetOuterColorAnimation expects a ColorSequence as its first argument")
+            return false
+        end
+
+        -- Third argument is a table: { Speed = Hz, Thickness = px }.
+        -- Speed defaults to 1, Thickness defaults to whatever the
+        -- static window stroke currently uses (1px by default).
+        local hz = 1
+        local requestedThickness = nil
+
+        if speedOptions ~= nil then
+            if type(speedOptions) ~= "table" then
+                warn("[MoonLib] SetOuterColorAnimation expects a table as its third argument: { Speed = Hz, Thickness = px }")
+                return false
+            end
+
+            local rawSpeed = speedOptions.Speed
+
+            if rawSpeed ~= nil then
+                hz = tonumber(rawSpeed)
+
+                if hz == nil or hz <= 0 or hz ~= hz or hz == math.huge then
+                    warn("[MoonLib] SetOuterColorAnimation Speed must be a positive finite number (Hz); got " .. tostring(rawSpeed))
+                    return false
+                end
+            end
+
+            local rawThickness = speedOptions.Thickness
+
+            if rawThickness ~= nil then
+                requestedThickness = tonumber(rawThickness)
+
+                if requestedThickness == nil or requestedThickness < 0
+                    or requestedThickness ~= requestedThickness or requestedThickness == math.huge then
+                    warn("[MoonLib] SetOuterColorAnimation Thickness must be a finite number >= 0; got " .. tostring(rawThickness))
+                    return false
+                end
+            end
+
+            for key in pairs(speedOptions) do
+                if key ~= "Speed" and key ~= "Thickness" then
+                    warn("[MoonLib] SetOuterColorAnimation: unknown option '" .. tostring(key) .. "' (ignored)")
+                end
+            end
+        end
+
+        -- Swap cleanly: restore the static stroke first so a failed or
+        -- mode-changing call never leaves half-applied state behind.
+        stopOuterColorAnimation()
+
+        -- After the reset the stroke carries its static thickness, so
+        -- this is "the default of the window UIStroke" when the caller
+        -- did not pass one.
+        local baseThickness = requestedThickness or OuterStroke.Thickness
+
+        outerAnimation.Sequence = colorSequence
+        outerAnimation.Type = mode
+        outerAnimation.Speed = hz
+        outerAnimation.BaseThickness = baseThickness
+        outerAnimation.Active = true
+        outerAnimation.Elapsed = 0
+
+        -- White base so the ColorSequence shows through un-tinted while
+        -- the animation is active (gradients on strokes multiply).
+        OuterStroke.Color = Color3.fromRGB(255, 255, 255)
+        OuterStroke.Transparency = 0.45
+        OuterStroke.Thickness = baseThickness
+
+        local gradient = createOuterStrokeGradient(colorSequence)
+
+        local function beat(center, width, amplitude, t)
+            local d = (t - center) / width
+            return amplitude * math.exp(-d * d)
+        end
+
+        if mode == "Wave" then
+            gradient.Rotation = 0
+
+            outerAnimation.Connection = RunService.Heartbeat:Connect(function(dt)
+                if destroyed or not outerAnimation.Active then
+                    return
+                end
+
+                outerAnimation.Elapsed = outerAnimation.Elapsed + (tonumber(dt) or 0.016)
+                gradient.Rotation = (outerAnimation.Elapsed * outerAnimation.Speed * 360) % 360
+            end)
+        else
+            -- Heartbeat: static gradient + lub-dub. Rest = the
+            -- configured Thickness at the default 0.45 transparency
+            -- (a fully visible stroke); each beat surges Transparency
+            -- to opaque and adds a pre-defined +1.6 px on top of the
+            -- configured base, then falls back to rest. The two
+            -- gaussian bumps per cycle are the "lub" (strong) and the
+            -- "dub" (softer).
+            OuterStroke.Transparency = 0.45
+            OuterStroke.Thickness = baseThickness
+
+            outerAnimation.Connection = RunService.Heartbeat:Connect(function(dt)
+                if destroyed or not outerAnimation.Active then
+                    return
+                end
+
+                outerAnimation.Elapsed = outerAnimation.Elapsed + (tonumber(dt) or 0.016)
+
+                local t = (outerAnimation.Elapsed * outerAnimation.Speed) % 1
+                local envelope = math.min(1, beat(0.10, 0.065, 1.0, t) + beat(0.36, 0.055, 0.65, t))
+
+                OuterStroke.Transparency = math.clamp(0.45 - envelope * 0.45, 0, 1)
+                -- Base + pre-defined beat amplitude (1.6px), so the
+                -- stroke always returns to the configured thickness.
+                OuterStroke.Thickness = baseThickness + envelope * 1.6
+            end)
+        end
+
+        return true
+    end
+
+    function Window:GetOuterColorAnimation()
+        if not outerAnimation.Active then
+            return nil
+        end
+
+        return {
+            ColorSequence = outerAnimation.Sequence,
+            AnimationType = outerAnimation.Type,
+            Speed = outerAnimation.Speed,
+            Thickness = outerAnimation.BaseThickness,
+        }
+    end
+
+    function Window:GetOuterColorAnimationSpeed()
+        return outerAnimation.Speed
     end
 
     function Window:Toggle()
@@ -6237,6 +8717,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         end
 
         stopBackgroundAnimation()
+        stopOuterColorAnimation()
         ScreenGui:Destroy()
     end
 
@@ -6249,8 +8730,241 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- Window:Announce({ Title=, Message=, State=, Duration=, Color= })
     -- duration 0 = sticky. States: Info/Success/Warn/Error/Custom.
     -- Error is sticky by default; pass a duration to show a timer.
+    -- Progress toast for long-running jobs. Sticky while it runs;
+    -- :Done() fills the bar green (success accent) and auto-hides
+    -- after 4 seconds. :SetValue fills 0..1.
+    function Window:AnnounceProgress(title, message)
+        if destroyed then
+            return nil
+        end
+
+        local resolvedTitle = tostring(title or "")
+
+        if resolvedTitle == "" then
+            resolvedTitle = "Working"
+        end
+
+        local messageText = tostring(message or "")
+        local accent = announceAccent("Info", nil)
+
+        announceHistory[#announceHistory + 1] = {
+            timestamp = os.time(),
+            announcingUser = UserNameLabel and UserNameLabel.Text or "Player",
+            announcementMessage = messageText ~= "" and messageText or resolvedTitle,
+            announcementType = "Info",
+            announcementDuration = 0,
+        }
+
+        toastOrder = toastOrder + 1
+
+        local toast = create("Frame", {
+            Name = "Announcement_" .. toastOrder,
+            Parent = ToastContainer,
+            BackgroundColor3 = Theme.Card,
+            BackgroundTransparency = 0.02,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 76),
+            LayoutOrder = toastOrder,
+            ClipsDescendants = true,
+            ZIndex = 500,
+        })
+
+        addCorner(toast, 12)
+        local toastStroke = addStroke(toast, accent, 2, 0.05)
+
+        local iconCircle = create("Frame", {
+            Name = "IconCircle",
+            Parent = toast,
+            BackgroundColor3 = accent,
+            BackgroundTransparency = 0.82,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 12, 0, 15),
+            Size = UDim2.new(0, 44, 0, 44),
+            ZIndex = 501,
+        })
+
+        addCorner(iconCircle, 22)
+
+        local iconGlyph = create("TextLabel", {
+            Name = "IconGlyph",
+            Parent = iconCircle,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 0, 0, 0),
+            Size = UDim2.new(1, 0, 1, 0),
+            Font = Enum.Font.GothamBold,
+            Text = stateGlyph("Info"),
+            TextColor3 = accent,
+            TextSize = 20,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            ZIndex = 502,
+        })
+
+        local iconCircleStroke = addStroke(iconCircle, accent, 1, 0.25)
+
+        create("TextLabel", {
+            Name = "Title",
+            Parent = toast,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 68, 0, 11),
+            Size = UDim2.new(1, -110, 0, 19),
+            Font = Enum.Font.GothamBold,
+            Text = resolvedTitle,
+            TextColor3 = Theme.Text,
+            TextSize = 14,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 501,
+        })
+
+        local messageLabel = create("TextLabel", {
+            Name = "Message",
+            Parent = toast,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 68, 0, 31),
+            Size = UDim2.new(1, -112, 0, 32),
+            Font = Enum.Font.Gotham,
+            Text = messageText,
+            TextColor3 = Theme.SecondaryText,
+            TextSize = 12,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+            ZIndex = 501,
+        })
+
+        local fill = create("Frame", {
+            Name = "JobProgress",
+            Parent = toast,
+            BackgroundColor3 = accent,
+            BorderSizePixel = 0,
+            BackgroundTransparency = 0.05,
+            Position = UDim2.new(0, 14, 1, -3),
+            Size = UDim2.new(0, 0, 0, 3),
+            ZIndex = 502,
+        })
+
+        addCorner(fill, 2)
+
+        local close = create("TextButton", {
+            Name = "Dismiss",
+            Parent = toast,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(1, -32, 0, 8),
+            Size = UDim2.new(0, 24, 0, 24),
+            Font = Enum.Font.GothamBold,
+            Text = "×",
+            TextColor3 = Theme.MutedText,
+            TextSize = 17,
+            AutoButtonColor = false,
+            ZIndex = 502,
+        })
+
+        local toastCloseHover = trackHover(close, function(hovered)
+            close.TextColor3 = hovered and Theme.Text or Theme.MutedText
+        end)
+
+        close.MouseEnter:Connect(function()
+            toastCloseHover.hovered = true
+            makeTween(close, 0.12, { TextColor3 = Theme.Text })
+        end)
+
+        close.MouseLeave:Connect(function()
+            toastCloseHover.hovered = false
+            makeTween(close, 0.12, { TextColor3 = Theme.MutedText })
+        end)
+
+        close.MouseButton1Click:Connect(function()
+            dismissToast(toast, toastStroke, fill)
+        end)
+
+        local handle = { Frame = toast }
+
+        local function clamp01(value)
+            local n = tonumber(value) or 0
+            if n ~= n then
+                n = 0
+            end
+            return math.max(0, math.min(1, n))
+        end
+
+        function handle:SetValue(value)
+            if self._done then
+                return self._value or 0
+            end
+
+            local target = clamp01(value)
+            self._value = target
+            makeTween(fill, 0.18, { Size = UDim2.new(target, -28 * target, 0, 3) }, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+            return target
+        end
+
+        function handle:GetValue()
+            return self._value or 0
+        end
+
+        function handle:SetMessage(text)
+            pcall(function()
+                messageLabel.Text = tostring(text or "")
+            end)
+
+            return true
+        end
+
+        function handle:Done(finalMessage)
+            if self._done then
+                return true
+            end
+
+            self._done = true
+
+            local green = stateColor("Success")
+
+            pcall(function()
+                toastStroke.Color = green
+            end)
+            pcall(function()
+                iconCircle.BackgroundColor3 = green
+            end)
+            pcall(function()
+                iconGlyph.TextColor3 = green
+                iconGlyph.Text = stateGlyph("Success")
+            end)
+            pcall(function()
+                iconCircleStroke.Color = green
+            end)
+            pcall(function()
+                fill.BackgroundColor3 = green
+            end)
+
+            if finalMessage ~= nil then
+                self:SetMessage(finalMessage)
+            end
+
+            makeTween(fill, 0.25, { Size = UDim2.new(1, -28, 0, 3) })
+            self._value = 1
+
+            local doneAt = os.clock()
+
+            task.delay(4, function()
+                -- Wall-clock floor: some runtimes (the smoke mock) fire
+                -- timers synchronously; Roblox fires them no earlier.
+                if os.clock() - doneAt >= 4 - 0.5 then
+                    dismissToast(toast, toastStroke, fill)
+                end
+            end)
+
+            return true
+        end
+
+        return handle
+    end
+
     function Window:Announce(a, b, c, d, e)
         local title, message, state, duration, color
+
+        local action
+        local toastOptions
 
         if type(a) == "table" then
             local tbl = a
@@ -6259,6 +8973,11 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             state = tbl.State or tbl.state
             duration = tbl.Duration or tbl.duration
             color = tbl.Color or tbl.color or tbl.CustomColor
+            action = tbl.Action or tbl.action
+            -- Sound = one-off show sound override (false = silent);
+            -- ClickSound/HoverSound/UnhoverSound/Tooltip wire onto the
+            -- toast body.
+            toastOptions = tbl
         else
             title, message, state, duration, color = a, b, c, d, e
         end
@@ -6268,29 +8987,29 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             title = nil
         end
 
-        return showToast(title, message, state, duration, color)
+        return showToast(title, message, state, duration, color, nil, action, toastOptions)
     end
 
-    function Window:AnnounceInfo(message, title, duration)
-        return showToast(title, message, "Info", duration)
+    function Window:AnnounceInfo(message, title, duration, action, options)
+        return showToast(title, message, "Info", duration, nil, nil, action, options)
     end
 
-    function Window:AnnounceSuccess(message, title, duration)
-        return showToast(title, message, "Success", duration)
+    function Window:AnnounceSuccess(message, title, duration, action, options)
+        return showToast(title, message, "Success", duration, nil, nil, action, options)
     end
 
-    function Window:AnnounceWarn(message, title, duration)
-        return showToast(title, message, "Warn", duration)
+    function Window:AnnounceWarn(message, title, duration, action, options)
+        return showToast(title, message, "Warn", duration, nil, nil, action, options)
     end
 
-    function Window:AnnounceError(message, title, duration)
-        return showToast(title, message, "Error", duration)
+    function Window:AnnounceError(message, title, duration, action, options)
+        return showToast(title, message, "Error", duration, nil, nil, action, options)
     end
 
     -- Custom accent toast (color is the accent; falls back to the window
     -- accent when omitted).
-    function Window:AnnounceCustom(message, title, color, duration)
-        return showToast(title, message, "Custom", duration, color)
+    function Window:AnnounceCustom(message, title, color, duration, action, options)
+        return showToast(title, message, "Custom", duration, color, nil, action, options)
     end
 
     -- Every announcement fired this session, oldest first. Returns a
@@ -6301,6 +9020,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     --   announcementMessage   the message text
     --   announcementType      "Info" | "Success" | "Warn" | "Error" | "Custom"
     --   announcementDuration  seconds on screen (0 = sticky, e.g. Error)
+    --   announcementSuppressed  true when the entry was muted by
+    --                           Window:PauseAnnouncements (focus mode)
     function Window:GetAnnounceHistory()
         local out = {}
 
@@ -6313,6 +9034,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 announcementMessage = entry.announcementMessage,
                 announcementType = entry.announcementType,
                 announcementDuration = entry.announcementDuration,
+                announcementSuppressed = entry.announcementSuppressed,
             }
         end
 
@@ -6331,6 +9053,53 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:GetAnnounceBaseColor()
         return announceUseBaseColor
+    end
+
+    -- Per-type sound effects for toasts (nil = silent). Ids accept
+    -- the same formats as tab icons (rbxassetid://123, "123", 123).
+    local announceSoundStates = {
+        info = true, success = true, ok = true, good = true,
+        warn = true, warning = true, caution = true,
+        ["error"] = true, danger = true, fail = true, failed = true,
+        custom = true,
+    }
+
+    function Window:SetAnnounceSound(state, soundId)
+        local lowered = string.lower(tostring(state or ""))
+
+        if not announceSoundStates[lowered] then
+            warn("[MoonLib] SetAnnounceSound expects 'Info', 'Success', 'Warn', 'Error' or 'Custom'")
+            return false
+        end
+
+        if soundId ~= nil and tostring(soundId) == "" then
+            soundId = nil
+        end
+
+        announceSounds[normalizeAnnouncementState(state)] = soundId
+        return true
+    end
+
+    function Window:GetAnnounceSound(state)
+        local lowered = string.lower(tostring(state or ""))
+
+        if not announceSoundStates[lowered] then
+            return nil
+        end
+
+        return announceSounds[normalizeAnnouncementState(state)]
+    end
+
+    -- Focus mode: suppress non-Error toasts. Toasts are still
+    -- recorded in GetAnnounceHistory() with announcementSuppressed
+    -- = true. Errors always show.
+    function Window:PauseAnnouncements(value)
+        announcePaused = value == true
+        return announcePaused
+    end
+
+    function Window:GetPausedAnnouncements()
+        return announcePaused
     end
 
     -- Custom-type icon. Default nil: the Custom announcement shows a star.
@@ -6794,6 +9563,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         Background = true, BackgroundImage = true, BackgroundImageTransparency = true,
         BackgroundConfig = true, BackgroundTransparency = true,
         Font = true, CornerRadius = true,
+        BadgeColor = true, BadgeTextColor = true,
     }
 
     function Window:SetMainBackgroundColor(value)
@@ -6822,6 +9592,22 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:SetInputColor(value)
         return swapColor("Input", value)
+    end
+
+    function Window:SetBadgeColor(value)
+        return swapColor("BadgeColor", value)
+    end
+
+    function Window:GetBadgeColor()
+        return Theme.BadgeColor
+    end
+
+    function Window:SetBadgeTextColor(value)
+        return swapColor("BadgeTextColor", value)
+    end
+
+    function Window:GetBadgeTextColor()
+        return Theme.BadgeTextColor
     end
 
     function Window:SetTabActiveColor(value)
@@ -6971,6 +9757,9 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- Applies a theme table. Only keys present in the table are
     -- changed; everything else is left exactly as it was.
     function Window:SetTheme(themeTable)
+        -- Taking explicit control of the theme always ends a preview
+        -- (without reverting — the caller's choice wins).
+        cancelThemePreview()
         assert(type(themeTable) == "table", "SetTheme expects a theme table")
 
         for key in pairs(themeTable) do
@@ -6992,6 +9781,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             Divider = "Divider",
             Secondary = "Secondary",
             ElementStroke = "ElementStroke",
+            BadgeColor = "BadgeColor",
+            BadgeTextColor = "BadgeTextColor",
             Text = "Text",
             SecondaryText = "SecondaryText",
             MutedText = "MutedText",
@@ -7111,6 +9902,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             Input = Theme.Input,
             TabActiveColor = tabActiveColor,
             BaseColor = Theme.Blue,
+            BadgeColor = Theme.BadgeColor,
+            BadgeTextColor = Theme.BadgeTextColor,
             Border = Theme.Border,
             BrightBorder = Theme.BrightBorder,
             Divider = Theme.Divider,
@@ -7161,12 +9954,57 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- Window:SetTheme, so partial/unknown keys behave exactly like a
     -- hand-written theme table. Pass `name` to also register the imported
     -- theme (Window:ThemeLoad(name) afterwards).
-    function Window:ThemeImport(token, name)
+    function Window:ThemeImport(token, name, opts)
+        -- An explicit import replaces any running preview (no rollback).
+        cancelThemePreview()
+
         local theme, err = decodeThemeToken(token)
 
         if theme == nil then
             warn("[MoonLib] ThemeImport: " .. tostring(err))
             return false
+        end
+
+        local previewSeconds = nil
+
+        if type(opts) == "table" then
+            previewSeconds = tonumber(opts.preview)
+        end
+
+        if previewSeconds ~= nil and previewSeconds > 0 then
+            local snapshot = self:GetTheme()
+            local pending = { snapshot = snapshot, startedAt = os.clock() }
+            local applied = self:SetTheme(theme)
+
+            if not applied then
+                return false
+            end
+
+            if name ~= nil then
+                local registered, regErr = registerThemeInternal(tostring(name), theme)
+
+                if not registered then
+                    warn("[MoonLib] ThemeImport: " .. tostring(regErr))
+                    -- keep the preview alive; nothing to roll back
+                    return false
+                end
+            end
+
+            pendingThemePreview = pending
+            self:AnnounceInfo(("Theme preview active — it reverts in %ss unless you call Window:ThemeImportConfirm()."):format(tostring(previewSeconds)), "Themes", math.max(1, math.floor(previewSeconds)))
+
+            task.delay(previewSeconds, function()
+                -- Revert only if this exact preview is still pending.
+                if pendingThemePreview == pending and os.clock() - pending.startedAt >= previewSeconds - 0.5 then
+                    pendingThemePreview = nil
+                    pcall(function()
+                        self:SetTheme(deepCopy(pending.snapshot))
+                    end)
+                    self:AnnounceWarn("Theme preview expired — reverted.", "Themes", 5)
+                end
+            end)
+
+            return true
         end
 
         local ok = self:SetTheme(theme)
@@ -7184,6 +10022,33 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             end
         end
 
+        return true
+    end
+
+    -- Keep the currently previewed theme for good.
+    function Window:ThemeImportConfirm()
+        if not pendingThemePreview then
+            warn("[MoonLib] ThemeImportConfirm: no theme preview pending")
+            return false
+        end
+
+        pendingThemePreview = nil
+        self:AnnounceSuccess("Theme kept.", "Themes", 4)
+        return true
+    end
+
+    -- Revert to the theme that was in effect before the preview started.
+    function Window:ThemeImportRevert()
+        local pending = pendingThemePreview
+
+        if not pending then
+            warn("[MoonLib] ThemeImportRevert: no theme preview pending")
+            return false
+        end
+
+        pendingThemePreview = nil
+        self:SetTheme(deepCopy(pending.snapshot))
+        self:AnnounceInfo("Theme preview reverted.", "Themes", 4)
         return true
     end
 
@@ -7278,6 +10143,37 @@ function MoonLib:Help(topic)
     )
 
     return false
+end
+
+-- Executor-safe clipboard helpers. CopyToClipboard returns false
+-- when no clipboard API exists (plain Roblox, Studio module script),
+-- so it can be called unconditionally without erroring.
+function MoonLib:CopyToClipboard(text)
+    local clipboardFn = lookupExecutorGlobal("setclipboard")
+        or lookupExecutorGlobal("toclipboard")
+        or lookupExecutorGlobal("SetClipboard")
+
+    if type(clipboardFn) ~= "function" then
+        return false
+    end
+
+    return pcall(clipboardFn, tostring(text))
+end
+
+function MoonLib:GetClipboard()
+    local clipboardFn = lookupExecutorGlobal("getclipboard")
+
+    if type(clipboardFn) ~= "function" then
+        return nil
+    end
+
+    local ok, value = pcall(clipboardFn)
+
+    if ok then
+        return value
+    end
+
+    return nil
 end
 
 return MoonLib
