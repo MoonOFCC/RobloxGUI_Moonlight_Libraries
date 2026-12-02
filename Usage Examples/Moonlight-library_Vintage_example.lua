@@ -344,6 +344,19 @@ Controls:CreateButton("Remove spawned progress rows", function()
     Window:AnnounceInfo("Progress rows removed.", "Progress", 3)
 end, nil, 28)
 
+-- ===== Color picker & keybind recorder modals =====
+local accentPicker = Controls:CreateColorPicker("Accent color", Color3.fromRGB(242, 104, 104), function(color)
+    print("Accent picked:", color)
+end, 29)
+
+Controls:CreateKeybindRecorder("Cast slot 1", Enum.KeyCode.Q, function(key)
+    print("Cast slot 1:", key and key.Name or "unbound")
+end, 30)
+
+Controls:CreateButton("Print picked accent", function()
+    Window:AnnounceInfo("Accent is " .. tostring(accentPicker:GetValue()), "GetValue", 4)
+end, nil, 31)
+
 -- =====================================================
 --  ANNOUNCE TAB — the states (Info/Success/Warn/Error + your Custom color)
 -- =====================================================
@@ -749,13 +762,25 @@ Themes:CreateButton("Print current theme", function()
     local theme = Window:GetTheme()
 
     for key, value in pairs(theme) do
-        print(("theme.%s = %s"):format(tostring(key), tostring(value)))
+        if type(value) == "table" then
+            local parts = {}
+
+            for k, v in pairs(value) do
+                parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+            end
+
+            print(("theme.%s = { %s }"):format(tostring(key), table.concat(parts, ", ")))
+        else
+            print(("theme.%s = %s"):format(tostring(key), tostring(value)))
+        end
     end
 
     Window:AnnounceInfo("Dumped the theme to the output console.", "GetTheme", 4)
 end, nil, 69)
 Themes:CreateHeader("THEME TOKENS", "Export the look as one string - paste it anywhere", 70)
 Themes:CreateButton("Export token (print + clipboard)", function()
+    -- Includes TabTransition and OuterColorAnimation too — share one
+    -- token to recreate the exact look, border animation included.
     local token = Window:ThemeExport()
     print("Theme token:", token)
 
