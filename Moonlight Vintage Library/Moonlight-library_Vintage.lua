@@ -9228,11 +9228,16 @@ local function createWindowImpl(title, windowImage, theme)
                 local result = {}
 
                 for _, kp in ipairs(keypoints) do
-                    if type(kp) ~= "table" or typeof(kp.Value) ~= "Color3" then
+                    -- Roblox ColorSequenceKeypoints are datatypes (userdata);
+                    -- mock/serialized rows are plain tables. Accept either.
+                    local shapeOk = typeof(kp) == "ColorSequenceKeypoint" or type(kp) == "table"
+                    local kpTime = tonumber(kp.Time)
+
+                    if not shapeOk or typeof(kp.Value) ~= "Color3" or kpTime == nil then
                         return nil
                     end
 
-                    result[#result + 1] = { t = clampUnit(tonumber(kp.Time) or 0), color = kp.Value }
+                    result[#result + 1] = { t = clampUnit(kpTime), color = kp.Value }
                 end
 
                 table.sort(result, function(a, b) return a.t < b.t end)
