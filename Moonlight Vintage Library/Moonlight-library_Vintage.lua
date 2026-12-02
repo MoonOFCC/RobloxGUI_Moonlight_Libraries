@@ -491,6 +491,27 @@
               announcementType, announcementDuration,
               announcementSuppressed }
 
+        Window:SeparateConsoleMenu(state)
+            Force-opens (true) or force-hides (anything else) the
+            separate console menu: a floating, draggable 480x420 panel
+            listing everything MoonLib catches -- announcements,
+            internal warnings and callback crashes -- with level-colored
+            rows, Copy-all and Clear buttons. The x button only hides
+            the panel and the log persists (capped at 300 entries).
+            The menu is created lazily: it exists only after the first
+            call. Returns state == true.
+
+    ERROR BOUNDARY  (2.35)
+
+        MoonLib:CreateWindow(...) survives its own init failure: if
+        window construction throws, the caller gets nil back, a visible
+        fallback panel ("MoonLib could not load: <reason>"), and a
+        console/warn entry instead of a silently dead script.
+        Likewise every Tab:Create* element factory is pcall-wrapped:
+        a bad argument or internal failure reports through
+        Window:AnnounceError (plus the console buffer) and returns
+        nil -- your script never hard-crashes on a widget.
+
     TAB ELEMENTS (all take a trailing LayoutOrder)
 
         Tab:CreateLabel(text, order, color?, options?)
@@ -551,6 +572,41 @@
                   :IsEnabled()  :SetEnabled(bool)  (dimmed + ignored
                   while disabled)
                   :Destroy()
+        Tab:CreateNumberInput(text, defaultValue?, callback?, order?, options?)
+            Stepper row: - / + buttons on the right of a clickable,
+            directly editable value box (mono font). Options:
+            Min = -inf, Max = inf (auto-swaps if reversed),
+            Step = 1 (values snap to the step grid),
+            Unit = "" (shown after the value, stripped when parsing),
+            Decimals = digits after the point (default derived from
+            Step). callback(value) fires on button presses and valid
+            box edits (FocusLost); invalid text reverts silently.
+               -> :GetValue()  :SetValue(v, callCallback?)
+                  :Increment()  :Decrement()
+                  :IsEnabled()  :SetEnabled(bool)  :Destroy()
+        Tab:CreateCopyButton(text, value, callback?, order?, options?)
+            Mono readout plus a COPY chip (clicking the readout copies
+            too). value may be a string/number literal or a function
+            returning one -- resolved fresh at copy time, handy for
+            tokens/IDs that change. The chip flashes COPIED/FAILED and
+            callback(text, copied) fires after each attempt (copied is
+            false outside executors; CopyToClipboard never errors).
+               -> :GetValue()  :SetValue(valueOrFn)
+                  :GetText() alias of :GetValue()  :SetText alias of :SetValue
+                  :Copy()  :IsEnabled()  :SetEnabled(bool)  :Destroy()
+        Tab:CreateGradientPicker(text, defaultColorSequence?, callback?, order?, options?)
+            Row with a live gradient preview; clicking it opens a
+            modal editor: a draggable gradient bar (up to 10 stops),
+            inline HSV panel + hue bar for the selected stop, Add/
+            Remove buttons. The two end stops (t = 0 and t = 1) are
+            PINNED: they can only be recolored, never moved or deleted
+            (Remove is a no-op while an end stop is selected). Edits
+            stay pending: the row, GetValue() and the callback are
+            untouched until Done, which applies the sequence and fires
+            callback(sequence) exactly once. Cancel discards the
+            pending edits. The modal ONLY closes via Done/Cancel.
+               -> :GetValue()  :SetValue(sequence, callCallback?)
+                  :IsEnabled()  :SetEnabled(bool)  :Destroy()
         Tab:CreateAnnouncement(title, message, state, order?, color?, icon?,
             options?)
         Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?,
@@ -644,12 +700,12 @@
 ]]
 
 local MoonLib = {}
-MoonLib.Version = "2.34.0"
+MoonLib.Version = "2.35.0"
 
 -- In-game index, see MoonLib:Help()
-local Description = {
+local helpEntries = {
     Order = {
-        "MoonLib 2.34 quick index (MoonLib:Help('Topic') prints full details)",
+        "MoonLib 2.35 quick index (MoonLib:Help('Topic') prints full details)",
         "Topics: Themes, Announce, Window, Tabs, Elements",
         "Every element accepts trailing options = { ClickSound=, HoverSound=, UnhoverSound=, Tooltip= }",
         "Basic elements return handles: .Frame :SetText/:GetText :SetEnabled/:IsEnabled :SetVisible/:IsVisible :Destroy",
@@ -680,12 +736,14 @@ local Description = {
         "Window:SetWindowScale(0.5-2) / Window:GetWindowScale() -- whole-window zoom",
         "Window:GetAnnounceHistory() -- copy of every announcement: {timestamp, announcingUser, announcementMessage, announcementType, announcementDuration}",
         "Window:AnnounceProgress(title, msg?) -> :SetValue(0-1) :SetMessage(t) :Done(msg?)",
+        "Window:SeparateConsoleMenu(state) -- force-open/hide the floating console (x button only hides; log persists, 300-entry cap)",
+        "MoonLib:CreateWindow(...) -- init failure returns nil + fallback panel; every Tab:Create* is guarded: failure -> AnnounceError + nil, never a hard crash",
         "Identical toasts (same state+title+message) fired within ~4s coalesce with an xN suffix",
         "Tab:SetBadge(nOrStr|nil) Tab:GetBadge()  -- counts cap at 9+; 0/nil hides; strings = images/pills",
         "Tab:CreateTab(name, -1, order)  -- no icon; nil keeps the first letter",
         "Only keys in a theme table are applied; the rest stay unchanged.",
     },
-    Themes = table.concat({
+    Themes = {
         "MoonLib:CreateWindow(title, logoImage?, theme?)",
         "Window:SetTheme(theme) -- applies ONLY the keys you provide",
         "Keys: MainBackground Sidebar Panel PanelLight Card CardHover Input",
@@ -722,8 +780,8 @@ local Description = {
         "Window:ThemeImport(token, name?, { preview = seconds })",
         "   -- applies + auto-reverts unless ThemeImportConfirm() is called",
         "Window:ThemeImportRevert() -- roll back the preview immediately",
-    }, "\n"),
-    Announce = table.concat({
+    },
+    Announce = {
         "States: Info | Success | Warn | Error | Custom",
         "(aliases: warning/danger/fail)",
         "Info = BaseColor accent | Success = forced green",
@@ -758,8 +816,8 @@ local Description = {
         "   -> :SetState(state, color?) :GetState :SetColor :GetColor",
         "      :SetTitle :GetTitle :SetMessage :GetMessage :SetIcon(imageOrNil)",
         "      :Dismiss :Destroy",
-    }, "\n"),
-    Window = table.concat({
+    },
+    Window = {
         "Window:SetTitle/GetTitle  Window:SetWindowImage(image)",
         "Window:SetSize/SetPosition/SetVisible/IsVisible/Toggle/Destroy",
         "Window:SetStateKeybind(Enum.KeyCode) Window:GetStateKeybind()",
@@ -782,6 +840,10 @@ local Description = {
         "Window:SetWindowScale(0.5-2) GetWindowScale()   -- window zoom",
         "MoonLib:CopyToClipboard(text) -> bool  MoonLib:GetClipboard() -> string|nil",
         "   Executor-safe; false / nil when no clipboard API exists (never errors)",
+        "Window:SeparateConsoleMenu(state) -- force-open/hide the floating console panel",
+        "   x button only hides it; the log persists (300-entry cap). Created lazily.",
+        "MoonLib:CreateWindow(...) -- init failure returns nil + fallback panel (never",
+        "   a dead window); every Tab:Create* factory is guarded: failure -> AnnounceError + nil",
         "Window:SetTabTransition('Fade'|'Drop-In'|'Pop'|'Focus'|'Ripple'|'None') GetTabTransition()",
         "   Fade = fade in top-to-bottom (default) | Drop-In = slide",
         "   in from off-screen left into slots (positional) | Pop = spring",
@@ -793,8 +855,8 @@ local Description = {
         "   Speed = Hz (default 1) | Thickness = base px (Wave static,",
         "   Heartbeat surges +1.6 and returns) | GetOuterColorAnimation()",
         "   -> {ColorSequence, AnimationType, Speed, Thickness} | GetOuterColorAnimationSpeed()",
-    }, "\n"),
-    Tabs = table.concat({
+    },
+    Tabs = {
         "Window:CreateTab(name, iconImage?, order) -> Tab",
         "   iconImage: nil -> letter | asset/string -> image or glyph | -1 -> NO icon",
         "Window:GetTab('Name')  -- find a tab by name (case-insensitive)",
@@ -802,8 +864,8 @@ local Description = {
         "Tab:SetBadge(value) Tab:GetBadge()  -- number -> count (caps 9+, 0/nil hides)",
         "   asset-like string -> round image badge | other string -> text pill",
         "Tab:SetSubtitle(text) Tab:GetSubtitle()",
-    }, "\n"),
-    Elements = table.concat({
+    },
+    Elements = {
         "ALL element creators take a trailing options table:",
         "   { ClickSound=, HoverSound=, UnhoverSound=, Tooltip= }  (sounds are pcall-guarded)",
         "EVERY element returns a handle:",
@@ -840,6 +902,21 @@ local Description = {
         "   defaultColor = Color3 or '#RRGGBB'; HSV modal; closes via Done/Cancel only",
         "   -> :GetValue() :SetValue(colorOrHex, callCallback) :SetColor alias",
         "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(color) once, on Done",
+        "Tab:CreateNumberInput(text, defaultValue?, callback?, order?, options?)",
+        "   '-' / '+' stepper + editable mono value box. options = { Min=, Max=, Step=,",
+        "      Unit=, Decimals= }; snaps to the step grid, clamps to [Min, Max]",
+        "   -> :GetValue() :SetValue(v, callCallback) :Increment() :Decrement()",
+        "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(value) on change",
+        "Tab:CreateCopyButton(text, value, callback?, order?, options?)",
+        "   Mono readout + COPY chip (readout click also copies). value may be a literal",
+        "      or function() -> string, resolved fresh at copy time",
+        "   -> :GetValue() :SetValue(valueOrFn) :Copy() :SetText() :GetText()",
+        "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(text, copied)",
+        "Tab:CreateGradientPicker(text, defaultColorSequence?, callback?, order?, options?)",
+        "   Live preview row -> modal with draggable stop bar (max 10 stops) + inline",
+        "      HSV editor. End stops (t=0 / t=1) PINNED: recolor only, never move/delete",
+        "   -> :GetValue() :SetValue(sequence, callCallback)",
+        "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(sequence) once, on Done",
         "Tab:CreateKeybindRecorder(text, defaultKey?, callback?, order?, options?)",
         "   Chip -> modal with big capture; Save applies, x/Esc/Cancel discards",
         "   -> :GetKey() :SetKey(keyOrNil, callCallback) :SetBinding alias",
@@ -850,7 +927,7 @@ local Description = {
         "   :Refresh(newOptions?, callCallback?) :SetOptions :GetOptions",
         "   :SetRefreshOnOpen(b) :GetSource() :Destroy()",
         "Tab:CreateAnnouncement(title, message, state, order, color?, icon?, options?)",
-    }, "\n"),
+    },
 }
 
 local Players = game:GetService("Players")
@@ -1108,7 +1185,7 @@ local function resolveFontConfig(fontValue)
         local bold = fontValue.Bold or fontValue.bold or fontValue.Regular or fontValue.regular
 
         if typeof(regular) ~= "EnumItem" or regular.EnumType ~= Enum.Font then
-            warn("[MoonLib] Theme Font table expects Enum.Font values for Regular/Bold")
+            libWarn("[MoonLib] Theme Font table expects Enum.Font values for Regular/Bold")
             return nil
         end
 
@@ -1119,7 +1196,7 @@ local function resolveFontConfig(fontValue)
         return { Regular = regular, Bold = bold }
     end
 
-    warn("[MoonLib] Theme Font must be an Enum.Font or a { Regular=, Bold= } table")
+    libWarn("[MoonLib] Theme Font must be an Enum.Font or a { Regular=, Bold= } table")
     return nil
 end
 
@@ -1294,7 +1371,7 @@ local function getGuiParent()
         end
     end
 
-    warn("[MoonLib] Could not find a PlayerGui to parent the UI to.")
+    libWarn("[MoonLib] Could not find a PlayerGui to parent the UI to.")
     return nil
 end
 
@@ -2184,6 +2261,87 @@ end
 
 -- User callbacks on handle-bearing elements respect SetEnabled(false):
 -- the control looks inert until re-enabled.
+-- ===== Separate console buffer (feeds Window:SeparateConsoleMenu) =====
+-- Ring buffer of everything MoonLib catches: announcements, callback
+-- crashes, and internal warnings. The per-window console menu renders
+-- from this; it is capped so long sessions cannot grow it without
+-- bound. Reads/writes are pcall-guarded for the listeners.
+local nativeWarn = warn
+
+local consoleBuffer = {}
+local consoleListeners = {}
+local CONSOLE_BUFFER_LIMIT = 300
+
+local function logConsoleEntry(level, message, source)
+    local entry = {
+        timestamp = os.time(),
+        level = level or "Info",
+        message = tostring(message),
+        source = source,
+    }
+
+    consoleBuffer[#consoleBuffer + 1] = entry
+
+    if #consoleBuffer > CONSOLE_BUFFER_LIMIT then
+        table.remove(consoleBuffer, 1)
+    end
+
+    for _, listener in ipairs(consoleListeners) do
+        pcall(listener, entry)
+    end
+
+    return entry
+end
+
+local function getConsoleEntries()
+    local copy = {}
+
+    for index, entry in ipairs(consoleBuffer) do
+        copy[index] = {
+            timestamp = entry.timestamp,
+            level = entry.level,
+            message = entry.message,
+            source = entry.source,
+        }
+    end
+
+    return copy
+end
+
+local function clearConsoleBuffer()
+    for index in ipairs(consoleBuffer) do
+        consoleBuffer[index] = nil
+    end
+end
+
+-- Every internal MoonLib warning also lands in the console buffer.
+local function libWarn(...)
+    local parts = {}
+
+    for index = 1, select("#", ...) do
+        parts[#parts + 1] = tostring(select(index, ...))
+    end
+
+    logConsoleEntry("Warn", table.concat(parts, " "), "moonlib")
+    nativeWarn(...)
+end
+
+-- Wraps a user callback so a crashing callback is caught, logged to
+-- the console menu (level "Error") and surfaced via output, instead of
+-- erroring out of the signal connection.
+local function pcallCallback(callback, ...)
+    local ok, result = pcall(callback, ...)
+
+    if not ok then
+        local message = tostring(result)
+        logConsoleEntry("Error", message, "callback")
+        nativeWarn("[MoonLib] callback error: " .. message)
+        return false
+    end
+
+    return true, result
+end
+
 local function gatedCallback(handle, callback)
     return function(...)
         if handle and handle:IsEnabled() == false then
@@ -2191,7 +2349,13 @@ local function gatedCallback(handle, callback)
         end
 
         if callback then
-            return callback(...)
+            local ok, result = pcallCallback(callback, ...)
+
+            if not ok then
+                return nil
+            end
+
+            return result
         end
 
         return nil
@@ -2421,6 +2585,7 @@ local function clampUnit(n)
     return n
 end
 
+
 -- ===== Color math for the color-picker element =====
 -- Kept local (rather than Color3:ToHSV) so behaviour is identical in
 -- plain Roblox and in test harnesses, and so hue survives s=0 or v=0.
@@ -2598,7 +2763,7 @@ local function encodeThemeToken(theme)
 
     if #skipped > 0 then
         table.sort(skipped)
-        warn("[MoonLib] ThemeExport skipped (not serializable): " .. table.concat(skipped, ", "))
+        libWarn("[MoonLib] ThemeExport skipped (not serializable): " .. table.concat(skipped, ", "))
     end
 
     return "MOON-THEME:v1:" .. table.concat(parts, ";")
@@ -2842,7 +3007,7 @@ registerThemeInternal("Gold", {
 --  Module entry point
 -- =====================================================
 
-function MoonLib:CreateWindow(title, windowImage, theme)
+local function createWindowImpl(title, windowImage, theme)
     local Window = {}
 
     local destroyed = false
@@ -5199,6 +5364,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             announcementDuration = duration,
         }
 
+        logConsoleEntry(normalizedState, tostring(message or ""), "announcement")
+
         -- Focus mode: the suppressed toast is history-only (Errors
         -- always pierce the focus mode).
         if announcePaused and normalizedState ~= "Error" then
@@ -5233,10 +5400,10 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 actionLabel = string.sub(label, 1, 16)
                 actionCallback = callback
             else
-                warn("[MoonLib] announcement action expects { Label = string, Callback = function } - ignored")
+                libWarn("[MoonLib] announcement action expects { Label = string, Callback = function } - ignored")
             end
         elseif action ~= nil then
-            warn("[MoonLib] announcement action expects a table { Label = ..., Callback = ... } - ignored")
+            libWarn("[MoonLib] announcement action expects a table { Label = ..., Callback = ... } - ignored")
         end
 
         local actionWidth = actionLabel and math.clamp(28 + #actionLabel * 7, 56, 148) or 0
@@ -6498,7 +6665,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     setArmed(false)
 
                     if callback then
-                        callback()
+                        pcallCallback(callback)
                     end
                 else
                     setArmed(true)
@@ -6870,7 +7037,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 updateToggle()
 
                 if callback then
-                    callback(toggled)
+                    pcallCallback(callback, toggled)
                 end
             end)
 
@@ -6889,7 +7056,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 updateToggle()
 
                 if callCallback and callback then
-                    callback(toggled)
+                    pcallCallback(callback, toggled)
                 end
             end
 
@@ -6898,7 +7065,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 updateToggle()
 
                 if callback then
-                    callback(toggled)
+                    pcallCallback(callback, toggled)
                 end
             end
 
@@ -7056,7 +7223,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 updateSliderVisual()
 
                 if callback then
-                    callback(toggled, currentValue)
+                    pcallCallback(callback, toggled, currentValue)
                 end
             end
 
@@ -7110,7 +7277,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 toggled = not toggled
 
                 if callback then
-                    callback(toggled, currentValue)
+                    pcallCallback(callback, toggled, currentValue)
                 end
             end)
 
@@ -7134,7 +7301,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 updateSliderVisual()
 
                 if callCallback and callback then
-                    callback(toggled, currentValue)
+                    pcallCallback(callback, toggled, currentValue)
                 end
             end
 
@@ -7142,7 +7309,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 toggled = value == true
 
                 if callCallback and callback then
-                    callback(toggled, currentValue)
+                    pcallCallback(callback, toggled, currentValue)
                 end
             end
 
@@ -7218,7 +7385,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
             local function fireCallback(enterPressed)
                 if callback then
-                    callback(Input.Text, enterPressed == true)
+                    pcallCallback(callback, Input.Text, enterPressed == true)
                 end
             end
 
@@ -7311,7 +7478,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             if isValidKeyCode(defaultKey) then
                 key = defaultKey
             elseif defaultKey ~= nil then
-                warn("[MoonLib] CreateKeybind defaultKey expects an Enum.KeyCode - ignoring")
+                libWarn("[MoonLib] CreateKeybind defaultKey expects an Enum.KeyCode - ignoring")
             end
 
             local MODIFIER_KEYS = {
@@ -7537,7 +7704,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
             function KeybindObject:SetKey(newKey, callCallback)
                 if newKey ~= nil and not isValidKeyCode(newKey) then
-                    warn("[MoonLib] Keybind SetKey expects an Enum.KeyCode value or nil")
+                    libWarn("[MoonLib] Keybind SetKey expects an Enum.KeyCode value or nil")
                     return false
                 end
 
@@ -7627,10 +7794,10 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 color = hexToColor3(defaultColor)
 
                 if not color then
-                    warn(("[MoonLib] CreateColorPicker defaultColor %q is not a hex color - ignoring"):format(tostring(defaultColor)))
+                    libWarn(("[MoonLib] CreateColorPicker defaultColor %q is not a hex color - ignoring"):format(tostring(defaultColor)))
                 end
             elseif defaultColor ~= nil then
-                warn("[MoonLib] CreateColorPicker defaultColor expects a Color3 (or '#RRGGBB') - ignoring")
+                libWarn("[MoonLib] CreateColorPicker defaultColor expects a Color3 (or '#RRGGBB') - ignoring")
             end
 
             color = color or Theme.Blue
@@ -8076,11 +8243,11 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     parsed = hexToColor3(newColor)
 
                     if not parsed then
-                        warn(("[MoonLib] ColorPicker SetValue: %q is not a hex color"):format(newColor))
+                        libWarn(("[MoonLib] ColorPicker SetValue: %q is not a hex color"):format(newColor))
                         return false
                     end
                 else
-                    warn("[MoonLib] ColorPicker SetValue expects a Color3 or '#RRGGBB' hex string")
+                    libWarn("[MoonLib] ColorPicker SetValue expects a Color3 or '#RRGGBB' hex string")
                     return false
                 end
 
@@ -8174,7 +8341,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             if isValidKeyCode(defaultKey) then
                 key = defaultKey
             elseif defaultKey ~= nil then
-                warn("[MoonLib] CreateKeybindRecorder defaultKey expects an Enum.KeyCode - ignoring")
+                libWarn("[MoonLib] CreateKeybindRecorder defaultKey expects an Enum.KeyCode - ignoring")
             end
 
             local Row = create("Frame", {
@@ -8457,7 +8624,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
             function KeybindRecorderObject:SetKey(newKey, callCallback)
                 if newKey ~= nil and not isValidKeyCode(newKey) then
-                    warn("[MoonLib] KeybindRecorder SetKey expects an Enum.KeyCode value or nil")
+                    libWarn("[MoonLib] KeybindRecorder SetKey expects an Enum.KeyCode value or nil")
                     return false
                 end
 
@@ -8513,6 +8680,1318 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             finish(Row)
 
             return KeybindRecorderObject
+        end
+
+        -- ===== Number stepper element =====
+        -- A row with − / + buttons and a directly editable value box.
+        -- options = { Min = -inf, Max = inf, Step = 1, Unit = "",
+        --             Decimals = nil (auto from Step) }
+        -- callback(value) fires on button presses and on valid box
+        -- edits (FocusLost/Enter); values are snapped to the step grid
+        -- and clamped to [Min, Max].
+        function Tab:CreateNumberInput(text, defaultValue, callback, itemOrder, options)
+            options = options or {}
+
+            local minV = tonumber(options.Min)
+            local maxV = tonumber(options.Max)
+
+            if minV == nil then minV = -math.huge end
+            if maxV == nil then maxV = math.huge end
+
+            if minV > maxV then
+                libWarn("[MoonLib] CreateNumberInput Min > Max - swapping")
+                minV, maxV = maxV, minV
+            end
+
+            local step = tonumber(options.Step)
+
+            if step == nil or step ~= step or step <= 0 or step == math.huge then
+                if options.Step ~= nil then
+                    libWarn("[MoonLib] CreateNumberInput Step must be a positive finite number - using 1")
+                end
+
+                step = 1
+            end
+
+            local unit = tostring(options.Unit or "")
+            local decimals = tonumber(options.Decimals)
+
+            if decimals == nil then
+                decimals = 0
+
+                if step % 1 ~= 0 then
+                    local fraction = tostring(step):match("%.(%d+)$")
+                    decimals = fraction and #fraction or 1
+                end
+            end
+
+            decimals = math.clamp(math.floor(decimals), 0, 10)
+
+            local function clampValue(v)
+                if v ~= v then
+                    return (minV == -math.huge) and 0 or minV
+                end
+
+                if v < minV then return minV end
+                if v > maxV then return maxV end
+                return v
+            end
+
+            local function snap(v)
+                local snapped = math.floor((v / step) + 0.5) * step
+                snapped = tonumber(string.format("%." .. decimals .. "f", snapped)) or 0
+                return clampValue(snapped)
+            end
+
+            local function formatValue(v)
+                local s = string.format("%." .. decimals .. "f", v)
+
+                if unit ~= "" then
+                    return s .. " " .. unit
+                end
+
+                return s
+            end
+
+            local function parseValue(inputText)
+                local cleaned = tostring(inputText or ""):gsub("^%s+", ""):gsub("%s+$", "")
+
+                if unit ~= "" then
+                    local escapedUnit = ("%s$"):format(unit:gsub("(%W)", "%%%1"))
+                    cleaned = cleaned:gsub(escapedUnit, "")
+                end
+
+                cleaned = cleaned:gsub("^%s+", ""):gsub("%s+$", "")
+                return tonumber(cleaned)
+            end
+
+            local value = snap(tonumber(defaultValue) or 0)
+            local enabled = true
+            local destroyed = false
+
+            local Row = create("Frame", {
+                Name = "NumberInput",
+                Parent = Page,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0,
+                ZIndex = 7,
+            })
+
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+
+            local TitleLabel = create("TextLabel", {
+                Name = "Title",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0),
+                Size = UDim2.new(1, -224, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = tostring(text),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+
+            local MinusButton = create("TextButton", {
+                Name = "Minus",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -160, 0.5, 0),
+                Size = UDim2.new(0, 30, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = "−",
+                TextColor3 = Theme.Text,
+                TextSize = 17,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+            addCorner(MinusButton, 8)
+
+            local ValueBox = create("TextBox", {
+                Name = "Value",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -86, 0.5, 0),
+                Size = UDim2.new(0, 66, 0, 30),
+                Font = Enum.Font.Code,
+                Text = formatValue(value),
+                TextColor3 = Theme.Text,
+                TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                ClearTextOnFocus = false,
+                ZIndex = 8,
+            })
+            addCorner(ValueBox, 8)
+            addStroke(ValueBox, Theme.ElementStroke, 1, 0.4)
+
+            local PlusButton = create("TextButton", {
+                Name = "Plus",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0, 30, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = "+",
+                TextColor3 = Theme.Text,
+                TextSize = 17,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+            addCorner(PlusButton, 8)
+
+            local function render()
+                ValueBox.Text = formatValue(value)
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                ValueBox.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                ValueBox.BackgroundTransparency = enabled and 0 or 0.45
+                MinusButton.BackgroundTransparency = enabled and 0 or 0.45
+                PlusButton.BackgroundTransparency = enabled and 0 or 0.45
+            end
+
+            local function commitValue(newValue, fireCallback)
+                local snapped = snap(newValue)
+                local changed = snapped ~= value
+                value = snapped
+                render()
+
+                if changed and fireCallback and callback then
+                    pcallCallback(callback, value)
+                end
+
+                return true
+            end
+
+            MinusButton.MouseButton1Click:Connect(function()
+                if enabled and not destroyed then
+                    commitValue(value - step, true)
+                end
+            end)
+
+            PlusButton.MouseButton1Click:Connect(function()
+                if enabled and not destroyed then
+                    commitValue(value + step, true)
+                end
+            end)
+
+            ValueBox.FocusLost:Connect(function()
+                if destroyed then
+                    return
+                end
+
+                local parsed = parseValue(ValueBox.Text)
+
+                if parsed == nil then
+                    -- Not a number: revert the display silently.
+                    render()
+                    return
+                end
+
+                commitValue(parsed, true)
+            end)
+
+            local minusHover = trackHover(MinusButton, function(hovered)
+                MinusButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+            end)
+            local plusHover = trackHover(PlusButton, function(hovered)
+                PlusButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+            end)
+
+            MinusButton.MouseEnter:Connect(function() minusHover.hovered = true; makeTween(MinusButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) }) end)
+            MinusButton.MouseLeave:Connect(function() minusHover.hovered = false; makeTween(MinusButton, 0.12, { BackgroundColor3 = Theme.PanelLight }) end)
+            PlusButton.MouseEnter:Connect(function() plusHover.hovered = true; makeTween(PlusButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) }) end)
+            PlusButton.MouseLeave:Connect(function() plusHover.hovered = false; makeTween(PlusButton, 0.12, { BackgroundColor3 = Theme.PanelLight }) end)
+
+            local NumberInputObject = {
+                Frame = Row,
+            }
+
+            function NumberInputObject:GetValue()
+                return value
+            end
+
+            function NumberInputObject:SetValue(newValue, callCallback)
+                local parsed = tonumber(newValue)
+
+                if parsed == nil or parsed ~= parsed then
+                    libWarn("[MoonLib] NumberInput SetValue expects a number")
+                    return false
+                end
+
+                return commitValue(parsed, callCallback == true)
+            end
+
+            function NumberInputObject:Increment()
+                if enabled then
+                    commitValue(value + step, true)
+                end
+
+                return value
+            end
+
+            function NumberInputObject:Decrement()
+                if enabled then
+                    commitValue(value - step, true)
+                end
+
+                return value
+            end
+
+            function NumberInputObject:IsEnabled()
+                return enabled
+            end
+
+            function NumberInputObject:SetEnabled(value_)
+                enabled = value_ == true
+                render()
+                return enabled
+            end
+
+            function NumberInputObject:Destroy()
+                destroyed = true
+
+                pcall(function()
+                    if self._tooltip then
+                        self._tooltip:Destroy()
+                    end
+                end)
+
+                Row:Destroy()
+                return true
+            end
+
+            attachElementOptions(NumberInputObject, Row, MinusButton, { MinusButton, ValueBox, PlusButton }, options)
+
+            render()
+            finish(Row)
+
+            return NumberInputObject
+        end
+
+        -- ===== Copyable readout element =====
+        -- A row with a mono readout and a COPY chip (the value itself is
+        -- also clickable). The value can be a literal (string|number)
+        -- or a function returning one (resolved at copy time, handy for
+        -- theme tokens / IDs that change). callback(text, copied) fires
+        -- after each copy attempt.
+        function Tab:CreateCopyButton(text, value, callback, itemOrder, options)
+            local enabled = true
+            local destroyed = false
+            local stored = value
+            local flashToken = 0
+
+            local function resolveValue()
+                if type(stored) == "function" then
+                    local ok, result = pcall(stored)
+
+                    if not ok then
+                        logConsoleEntry("Error", tostring(result), "CopyButton value")
+                        return ""
+                    end
+
+                    return tostring(result)
+                end
+
+                if stored == nil then
+                    return ""
+                end
+
+                return tostring(stored)
+            end
+
+            local Row = create("Frame", {
+                Name = "CopyButton",
+                Parent = Page,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0,
+                ZIndex = 7,
+            })
+
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+
+            local TitleLabel = create("TextLabel", {
+                Name = "Title",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0),
+                Size = UDim2.new(0.3, 0, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = tostring(text),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+
+            local ValueButton = create("TextButton", {
+                Name = "Value",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0.3, 4, 0, 9),
+                Size = UDim2.new(0.52, -56, 0, 30),
+                Font = Enum.Font.Code,
+                Text = resolveValue(),
+                TextColor3 = Theme.SecondaryText,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+            addCorner(ValueButton, 7)
+            addStroke(ValueButton, Theme.ElementStroke, 1, 0.4)
+
+            do
+                local pad = Instance.new("UIPadding")
+                pad.PaddingLeft = UDim.new(0, 10)
+                pad.PaddingRight = UDim.new(0, 10)
+                pad.Parent = ValueButton
+            end
+
+            local CopyChip = create("TextButton", {
+                Name = "CopyChip",
+                Parent = Row,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0, 62, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = "COPY",
+                TextColor3 = Theme.Text,
+                TextSize = 11,
+                AutoButtonColor = false,
+                ZIndex = 8,
+            })
+            addCorner(CopyChip, 7)
+            addStroke(CopyChip, Theme.ElementStroke, 1, 0.3)
+
+            local function render()
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                ValueButton.BackgroundTransparency = enabled and 0 or 0.45
+                CopyChip.BackgroundTransparency = enabled and 0 or 0.45
+            end
+
+            local function flashChip(ok)
+                flashToken = flashToken + 1
+                local myToken = flashToken
+
+                CopyChip.Text = ok and "COPIED" or "FAILED"
+                CopyChip.TextColor3 = ok and stateColor("Success") or stateColor("Error")
+
+                task.delay(1.4, function()
+                    if destroyed or flashToken ~= myToken then
+                        return
+                    end
+
+                    CopyChip.Text = "COPY"
+                    CopyChip.TextColor3 = Theme.Text
+                end)
+            end
+
+            local function doCopy()
+                if not enabled or destroyed then
+                    return false
+                end
+
+                local resolved = resolveValue()
+                local ok = MoonLib:CopyToClipboard(resolved) == true
+                flashChip(ok)
+
+                if callback then
+                    pcallCallback(callback, resolved, ok)
+                end
+
+                return ok
+            end
+
+            local valueHover = trackHover(ValueButton, function(hovered)
+                ValueButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+            end)
+
+            ValueButton.MouseEnter:Connect(function()
+                valueHover.hovered = true
+                ValueButton.BackgroundColor3 = hoverColorFor(Theme.PanelLight)
+            end)
+            ValueButton.MouseLeave:Connect(function()
+                valueHover.hovered = false
+                ValueButton.BackgroundColor3 = Theme.PanelLight
+            end)
+
+            local CopyObject = {
+                Frame = Row,
+            }
+
+            function CopyObject:GetValue()
+                return resolveValue()
+            end
+
+            function CopyObject:SetValue(newValue)
+                stored = newValue
+                ValueButton.Text = resolveValue()
+                return true
+            end
+
+            function CopyObject:SetText(newValue)
+                return self:SetValue(newValue)
+            end
+
+            function CopyObject:GetText()
+                return self:GetValue()
+            end
+
+            function CopyObject:Copy()
+                return doCopy()
+            end
+
+            function CopyObject:IsEnabled()
+                return enabled
+            end
+
+            function CopyObject:SetEnabled(value_)
+                enabled = value_ == true
+                render()
+                return enabled
+            end
+
+            function CopyObject:Destroy()
+                destroyed = true
+
+                pcall(function()
+                    if self._tooltip then
+                        self._tooltip:Destroy()
+                    end
+                end)
+
+                Row:Destroy()
+                return true
+            end
+
+            attachElementOptions(CopyObject, Row, ValueButton, { ValueButton, CopyChip }, options)
+
+            ValueButton.MouseButton1Click:Connect(doCopy)
+            CopyChip.MouseButton1Click:Connect(doCopy)
+
+            render()
+            finish(Row)
+
+            return CopyObject
+        end
+
+        -- ===== Gradient picker element =====
+        -- Edits a ColorSequence. The row shows a live preview bar;
+        -- clicking it opens a modal editor: a draggable gradient bar
+        -- with up to 10 stops and an inline HSV editor for the selected
+        -- stop. The two endpoints (t = 0 and t = 1) are PINNED: they
+        -- can be recolored but not moved or deleted. Done commits and
+        -- fires callback(sequence) exactly once; Cancel reverts to the
+        -- sequence the modal was opened with; the modal ONLY closes
+        -- via Done or Cancel.
+        function Tab:CreateGradientPicker(text, defaultColorSequence, callback, itemOrder, options)
+            local enabled = true
+            local destroyed = false
+
+            local function fallbackSequence()
+                return ColorSequence.new(Color3.fromRGB(255, 120, 120), Color3.fromRGB(120, 120, 255))
+            end
+
+            local function keypointArray(seq)
+                local keypoints = nil
+
+                if typeof(seq) == "ColorSequence" then
+                    keypoints = seq.Keypoints
+                elseif type(seq) == "table" and type(seq.Keypoints) == "table" then
+                    keypoints = seq.Keypoints
+                else
+                    return nil
+                end
+
+                if type(keypoints) ~= "table" or #keypoints < 2 then
+                    return nil
+                end
+
+                local result = {}
+
+                for _, kp in ipairs(keypoints) do
+                    if type(kp) ~= "table" or typeof(kp.Value) ~= "Color3" then
+                        return nil
+                    end
+
+                    result[#result + 1] = { t = clampUnit(tonumber(kp.Time) or 0), color = kp.Value }
+                end
+
+                table.sort(result, function(a, b) return a.t < b.t end)
+
+                if result[1].t > 0 then
+                    table.insert(result, 1, { t = 0, color = result[1].color })
+                end
+
+                result[1].t = 0
+
+                if result[#result].t < 1 then
+                    result[#result + 1] = { t = 1, color = result[#result].color }
+                end
+
+                result[#result].t = 1
+
+                for index = 2, #result do
+                    if result[index].t < result[index - 1].t + 0.001 then
+                        result[index].t = math.min(1, result[index - 1].t + 0.001)
+                    end
+                end
+
+                return result
+            end
+
+            if typeof(defaultColorSequence) == "ColorSequence" or (type(defaultColorSequence) == "table" and type(defaultColorSequence.Keypoints) == "table") then
+                if not keypointArray(defaultColorSequence) then
+                    libWarn("[MoonLib] CreateGradientPicker defaultColorSequence is invalid - ignoring")
+                end
+            elseif defaultColorSequence ~= nil then
+                libWarn("[MoonLib] CreateGradientPicker defaultColorSequence expects a ColorSequence - ignoring")
+                defaultColorSequence = nil
+            end
+
+            local stops = keypointArray(defaultColorSequence) or keypointArray(fallbackSequence())
+            local committed = defaultColorSequence
+            local openSnapshot = nil
+            local selectedIndex = 1
+            local hue, sat, val = 0, 1, 1
+
+            local MAX_STOPS = 10
+
+            local function buildSequence()
+                local keypoints = {}
+
+                for index, stop in ipairs(stops) do
+                    keypoints[index] = ColorSequenceKeypoint.new(stop.t, stop.color)
+                end
+
+                return ColorSequence.new(keypoints)
+            end
+
+            committed = buildSequence()
+
+            local function selectStop(index)
+                selectedIndex = math.clamp(index, 1, #stops)
+                local c = stops[selectedIndex].color
+                local h2, s2, v2 = rgbToHsv(c.R, c.G, c.B)
+
+                if s2 > 0 and v2 > 0 then
+                    hue = h2
+                end
+
+                sat, val = s2, v2
+            end
+
+            -- ===== Row (title + committed preview) =====
+            local Row = create("Frame", {
+                Name = "GradientPicker",
+                Parent = Page,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0,
+                ZIndex = 7,
+            })
+
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+
+            local TitleLabel = create("TextLabel", {
+                Name = "Title",
+                Parent = Row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0),
+                Size = UDim2.new(0.36, -16, 1, 0),
+                Font = Enum.Font.GothamBold,
+                Text = tostring(text),
+                TextColor3 = Theme.Text,
+                TextSize = 15,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+
+            local PreviewButton = create("TextButton", {
+                Name = "Preview",
+                Parent = Row,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -12, 0.5, 0),
+                Size = UDim2.new(0.58, -16, 0, 26),
+                Text = "",
+                AutoButtonColor = false,
+                ClipsDescendants = true,
+                ZIndex = 8,
+            })
+            addCorner(PreviewButton, 8)
+            addStroke(PreviewButton, Theme.ElementStroke, 1, 0.3)
+
+            local rowGradient = Instance.new("UIGradient")
+            rowGradient.Color = committed
+            rowGradient.Rotation = 0
+            rowGradient.Parent = PreviewButton
+
+            -- ===== Modal =====
+            local shell = createModalShell("GradientPicker", tostring(text), 300, 424, {
+                BackdropDismiss = false,
+                EscapeDismiss = false,
+                CloseButton = false,
+            })
+
+            local barFrame = create("Frame", {
+                Name = "GradientBar",
+                Parent = shell.Panel,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 44),
+                Size = UDim2.new(0, 268, 0, 44),
+                ClipsDescendants = false,
+                ZIndex = 123,
+            })
+            addCorner(barFrame, 9)
+
+            local barGradient = Instance.new("UIGradient")
+            barGradient.Color = committed
+            barGradient.Rotation = 0
+            barGradient.Parent = barFrame
+
+            local handleObjs = {}
+
+            local addStopButton = create("TextButton", {
+                Name = "AddStop",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 100),
+                Size = UDim2.new(0, 120, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = "Add stop",
+                TextColor3 = Theme.Text,
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(addStopButton, 8)
+
+            local removeStopButton = create("TextButton", {
+                Name = "RemoveStop",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -16, 0, 100),
+                Size = UDim2.new(0, 120, 0, 30),
+                Font = Enum.Font.GothamBold,
+                Text = "Remove stop",
+                TextColor3 = Theme.Text,
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(removeStopButton, 8)
+
+            -- Inline HSV editor for the selected stop (same math and
+            -- layout family as the color picker element).
+            local svFrame = create("Frame", {
+                Name = "SVPanel",
+                Parent = shell.Panel,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 140),
+                Size = UDim2.new(0, 268, 0, 136),
+                ClipsDescendants = true,
+                ZIndex = 123,
+            })
+            addCorner(svFrame, 9)
+
+            local satLayer = create("Frame", {
+                Name = "Saturation",
+                Parent = svFrame,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 1, 0),
+                ZIndex = 123,
+            })
+
+            local satGradient = Instance.new("UIGradient")
+            satGradient.Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(1, 1, 1))
+            satGradient.Rotation = 0
+            satGradient.Parent = satLayer
+
+            local valLayer = create("Frame", {
+                Name = "Value",
+                Parent = svFrame,
+                BackgroundColor3 = Color3.new(0, 0, 0),
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 1, 0),
+                ZIndex = 124,
+            })
+
+            pcall(function()
+                local ramp = Instance.new("UIGradient")
+                ramp.Rotation = 90
+                ramp.Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(1, 0),
+                })
+                ramp.Parent = valLayer
+            end)
+
+            local svKnob = create("Frame", {
+                Name = "SVKnob",
+                Parent = svFrame,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0, 0, 0, 0),
+                Size = UDim2.new(0, 16, 0, 16),
+                ZIndex = 125,
+            })
+            addCorner(svKnob, 16)
+            addStroke(svKnob, Color3.fromRGB(30, 30, 30), 2, 0.1)
+
+            local hueFrame = create("Frame", {
+                Name = "HueBar",
+                Parent = shell.Panel,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 284),
+                Size = UDim2.new(0, 268, 0, 18),
+                ClipsDescendants = false,
+                ZIndex = 123,
+            })
+            addCorner(hueFrame, 9)
+
+            pcall(function()
+                local rainbow = Instance.new("UIGradient")
+                rainbow.Rotation = 0
+                rainbow.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+                    ColorSequenceKeypoint.new(1 / 6, Color3.fromRGB(255, 255, 0)),
+                    ColorSequenceKeypoint.new(2 / 6, Color3.fromRGB(0, 255, 0)),
+                    ColorSequenceKeypoint.new(3 / 6, Color3.fromRGB(0, 255, 255)),
+                    ColorSequenceKeypoint.new(4 / 6, Color3.fromRGB(0, 0, 255)),
+                    ColorSequenceKeypoint.new(5 / 6, Color3.fromRGB(255, 0, 255)),
+                    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+                })
+                rainbow.Parent = hueFrame
+            end)
+
+            local hueKnob = create("Frame", {
+                Name = "HueKnob",
+                Parent = hueFrame,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0, 0, 0.5, 0),
+                Size = UDim2.new(0, 12, 0, 22),
+                ZIndex = 124,
+            })
+            addCorner(hueKnob, 4)
+            addStroke(hueKnob, Color3.fromRGB(30, 30, 30), 2, 0.1)
+
+            local previewSwatch = create("Frame", {
+                Name = "Preview",
+                Parent = shell.Panel,
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 310),
+                Size = UDim2.new(0, 44, 0, 26),
+                ZIndex = 123,
+            })
+            addCorner(previewSwatch, 6)
+            addStroke(previewSwatch, Theme.ElementStroke, 1, 0.2)
+
+            local hexLabel = create("TextLabel", {
+                Name = "HexLabel",
+                Parent = shell.Panel,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 68, 0, 310),
+                Size = UDim2.new(0, 96, 0, 26),
+                Font = Enum.Font.Code,
+                Text = "#FFFFFF",
+                TextColor3 = Theme.Text,
+                TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                ZIndex = 123,
+            })
+
+            local rgbLabel = create("TextLabel", {
+                Name = "RGBLabel",
+                Parent = shell.Panel,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 158, 0, 310),
+                Size = UDim2.new(0, 126, 0, 26),
+                Font = Enum.Font.Gotham,
+                Text = "",
+                TextColor3 = Theme.MutedText,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                ZIndex = 123,
+            })
+
+            local cancelButton = create("TextButton", {
+                Name = "Cancel",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.PanelLight,
+                BorderSizePixel = 0,
+                Position = UDim2.new(0, 16, 0, 350),
+                Size = UDim2.new(0, 120, 0, 34),
+                Font = Enum.Font.GothamBold,
+                Text = "Cancel",
+                TextColor3 = Theme.Text,
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(cancelButton, 8)
+
+            local doneButton = create("TextButton", {
+                Name = "Done",
+                Parent = shell.Panel,
+                BackgroundColor3 = Theme.Secondary,
+                BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -16, 0, 350),
+                Size = UDim2.new(0, 120, 0, 34),
+                Font = Enum.Font.GothamBold,
+                Text = "Done",
+                TextColor3 = textColorFor(Theme.Secondary),
+                TextSize = 13,
+                AutoButtonColor = false,
+                ZIndex = 123,
+            })
+            addCorner(doneButton, 8)
+
+            local function render()
+                local seq = buildSequence()
+
+                pcall(function()
+                    barGradient.Color = seq
+                end)
+
+                for index, stop in ipairs(stops) do
+                    local knob = handleObjs[index]
+
+                    if knob then
+                        knob.Position = UDim2.new(0, 16 + stop.t * 268, 0, 66)
+                        knob.BackgroundColor3 = stop.color
+
+                        local stroke = knob:FindFirstChildOfClass("UIStroke")
+
+                        if stroke then
+                            stroke.Color = (index == selectedIndex) and Theme.Blue or Color3.fromRGB(30, 30, 30)
+                            stroke.Thickness = (index == selectedIndex) and 2 or 1
+                        end
+                    end
+                end
+
+                local isEndpoint = (selectedIndex == 1 or selectedIndex == #stops)
+                removeStopButton.BackgroundTransparency = isEndpoint and 0.5 or 0
+                removeStopButton.TextColor3 = isEndpoint and Theme.MutedText or Theme.Text
+
+                local selected = stops[selectedIndex]
+                previewSwatch.BackgroundColor3 = selected.color
+                hexLabel.Text = colorToHex(selected.color)
+                rgbLabel.Text = ("%d, %d, %d"):format(
+                    clampByte(selected.color.R * 255),
+                    clampByte(selected.color.G * 255),
+                    clampByte(selected.color.B * 255))
+
+                pcall(function()
+                    satGradient.Color = ColorSequence.new(Color3.new(1, 1, 1), hsvColor(hue, 1, 1))
+                end)
+
+                svKnob.Position = UDim2.new(sat, 0, 1 - val, 0)
+                hueKnob.Position = UDim2.new(hue, 0, 0.5, 0)
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                PreviewButton.BackgroundTransparency = enabled and 0 or 0.45
+            end
+
+            local function svInputToValues(input)
+                local pos = input and input.Position
+
+                if not pos then
+                    return
+                end
+
+                local absPos = svFrame.AbsolutePosition
+                local size = svFrame.AbsoluteSize
+
+                if size.X > 0 and size.Y > 0 then
+                    sat = clampUnit((pos.X - absPos.X) / size.X)
+                    val = clampUnit(1 - (pos.Y - absPos.Y) / size.Y)
+                end
+            end
+
+            local function hueInputToValue(input)
+                local pos = input and input.Position
+
+                if not pos then
+                    return
+                end
+
+                local absPos = hueFrame.AbsolutePosition
+                local size = hueFrame.AbsoluteSize
+
+                if size.X > 0 then
+                    hue = clampUnit((pos.X - absPos.X) / size.X)
+                end
+            end
+
+            local dragging = nil -- "sv" | "hue" | "stop" | nil
+            local stopDragIndex = nil
+            local dragMoveConn, dragEndConn = nil, nil
+
+            local function stopInputToValue(input)
+                local pos = input and input.Position
+
+                if not pos then
+                    return
+                end
+
+                local absPos = barFrame.AbsolutePosition
+                local size = barFrame.AbsoluteSize
+                local t = (size.X > 0) and clampUnit((pos.X - absPos.X) / size.X) or 0
+                local lower = (stopDragIndex > 1) and (stops[stopDragIndex - 1].t + 0.001) or 0
+                local upper = (stopDragIndex < #stops) and (stops[stopDragIndex + 1].t - 0.001) or 1
+
+                stops[stopDragIndex].t = math.max(lower, math.min(upper, t))
+            end
+
+            local function stopDragging()
+                dragging = nil
+                stopDragIndex = nil
+
+                if dragMoveConn then
+                    pcall(function() dragMoveConn:Disconnect() end)
+                    dragMoveConn = nil
+                end
+
+                if dragEndConn then
+                    pcall(function() dragEndConn:Disconnect() end)
+                    dragEndConn = nil
+                end
+            end
+
+            local function startDragging(kind, index)
+                stopDragging()
+                dragging = kind
+                stopDragIndex = index
+
+                dragMoveConn = UserInputService.InputChanged:Connect(function(input)
+                    if dragging == "sv" then
+                        svInputToValues(input)
+                        stops[selectedIndex].color = hsvColor(hue, sat, val)
+                        render()
+                    elseif dragging == "hue" then
+                        hueInputToValue(input)
+                        stops[selectedIndex].color = hsvColor(hue, sat, val)
+                        render()
+                    elseif dragging == "stop" and stopDragIndex then
+                        stopInputToValue(input)
+                        render()
+                    end
+                end)
+
+                dragEndConn = UserInputService.InputEnded:Connect(function()
+                    stopDragging()
+                end)
+            end
+
+            local function isPrimaryPress(input)
+                local inputType = input and input.UserInputType
+
+                return inputType == nil
+                    or inputType == Enum.UserInputType.MouseButton1
+                    or inputType == Enum.UserInputType.Touch
+            end
+
+            svFrame.InputBegan:Connect(function(input, gameProcessed)
+                if not enabled or destroyed or gameProcessed == true or not isPrimaryPress(input) then
+                    return
+                end
+
+                svInputToValues(input)
+                stops[selectedIndex].color = hsvColor(hue, sat, val)
+                startDragging("sv")
+                render()
+            end)
+
+            hueFrame.InputBegan:Connect(function(input, gameProcessed)
+                if not enabled or destroyed or gameProcessed == true or not isPrimaryPress(input) then
+                    return
+                end
+
+                hueInputToValue(input)
+                stops[selectedIndex].color = hsvColor(hue, sat, val)
+                startDragging("hue")
+                render()
+            end)
+
+            -- Stop handles are wired at creation time inside rebuildHandles'
+            -- caller path; here we bind a single persistent handler per press
+            -- via a helper so newly created handles work immediately.
+            local function bindHandle(handle, indexGetter)
+                handle.InputBegan:Connect(function(input, gameProcessed)
+                    if not enabled or destroyed or gameProcessed == true or not isPrimaryPress(input) then
+                        return
+                    end
+
+                    local index = indexGetter()
+
+                    if not index or not stops[index] then
+                        return
+                    end
+
+                    selectStop(index)
+
+                    -- Endpoints are pinned: they select, they never drag.
+                    if index == 1 or index == #stops then
+                        stopDragging()
+                    else
+                        startDragging("stop", index)
+                    end
+
+                    render()
+                end)
+            end
+
+            local function rebuildHandles()
+                for _, handle in ipairs(handleObjs) do
+                    pcall(function()
+                        handle:Destroy()
+                    end)
+                end
+
+                handleObjs = {}
+
+                for index in ipairs(stops) do
+                    local handle = create("Frame", {
+                        Name = "GradientStop" .. index,
+                        Parent = shell.Panel,
+                        BackgroundColor3 = stops[index].color,
+                        BorderSizePixel = 0,
+                        AnchorPoint = Vector2.new(0.5, 0.5),
+                        Position = UDim2.new(0, 16 + stops[index].t * 268, 0, 66),
+                        Size = UDim2.new(0, 14, 0, 30),
+                        ZIndex = 126,
+                    })
+                    addCorner(handle, 4)
+                    addStroke(handle, Color3.fromRGB(30, 30, 30), 1, 0)
+                    handleObjs[index] = handle
+
+                    bindHandle(handle, function()
+                        return index
+                    end)
+                end
+
+                render()
+            end
+
+            addStopButton.MouseButton1Click:Connect(function()
+                if not enabled or destroyed or #stops >= MAX_STOPS then
+                    return
+                end
+
+                local selected = stops[selectedIndex]
+                local nextStop = stops[selectedIndex + 1]
+                local newT, newColor
+
+                if nextStop then
+                    newT = (selected.t + nextStop.t) / 2
+                    newColor = selected.color:Lerp(nextStop.color, 0.5)
+                else
+                    local prevStop = stops[selectedIndex - 1]
+
+                    if prevStop then
+                        newT = (prevStop.t + selected.t) / 2
+                        newColor = prevStop.color:Lerp(selected.color, 0.5)
+                    else
+                        newT = selected.t / 2
+                        newColor = selected.color
+                    end
+                end
+
+                table.insert(stops, selectedIndex + 1, { t = newT, color = newColor })
+                selectStop(selectedIndex + 1)
+                rebuildHandles()
+            end)
+
+            removeStopButton.MouseButton1Click:Connect(function()
+                if not enabled or destroyed then
+                    return
+                end
+
+                if selectedIndex == 1 or selectedIndex == #stops then
+                    -- Endpoints can only be recolored, never deleted.
+                    return
+                end
+
+                table.remove(stops, selectedIndex)
+                selectStop(math.clamp(selectedIndex, 1, #stops))
+                rebuildHandles()
+            end)
+
+            shell.OnVisibility = function(visible)
+                if not visible then
+                    stopDragging()
+                end
+            end
+
+            shell.OnDismiss = function()
+                -- Cancel: discard the edits; the committed sequence
+                -- was never touched.
+                if openSnapshot then
+                    stops = {}
+
+                    for _, stop in ipairs(openSnapshot) do
+                        stops[#stops + 1] = { t = stop.t, color = stop.color }
+                    end
+                end
+
+                stopDragging()
+                selectStop(1)
+                rebuildHandles()
+                shell.Close()
+            end
+
+            cancelButton.MouseButton1Click:Connect(function()
+                shell.OnDismiss()
+            end)
+
+            doneButton.MouseButton1Click:Connect(function()
+                stopDragging()
+                committed = buildSequence()
+
+                pcall(function()
+                    rowGradient.Color = committed
+                end)
+
+                shell.Close()
+
+                if callback then
+                    pcallCallback(callback, committed)
+                end
+            end)
+
+            local function openModal()
+                if not enabled or destroyed then
+                    return
+                end
+
+                openSnapshot = {}
+
+                for _, stop in ipairs(stops) do
+                    openSnapshot[#openSnapshot + 1] = { t = stop.t, color = stop.color }
+                end
+
+                selectStop(1)
+                rebuildHandles()
+                shell.Open()
+            end
+
+            PreviewButton.MouseButton1Click:Connect(openModal)
+
+            local hoverPreview = trackHover(PreviewButton, function(hovered)
+                if not enabled then
+                    return
+                end
+
+                PreviewButton.BackgroundTransparency = hovered and 0.15 or 0
+            end)
+
+            PreviewButton.MouseEnter:Connect(function() hoverPreview.hovered = true end)
+            PreviewButton.MouseLeave:Connect(function() hoverPreview.hovered = false end)
+
+            local GradientPickerObject = {
+                Frame = Row,
+            }
+
+            function GradientPickerObject:GetValue()
+                return committed
+            end
+
+            function GradientPickerObject:SetValue(newSequence, callCallback)
+                local parsed = keypointArray(newSequence)
+
+                if not parsed then
+                    libWarn("[MoonLib] GradientPicker SetValue expects a ColorSequence")
+                    return false
+                end
+
+                stops = parsed
+                committed = buildSequence()
+
+                pcall(function()
+                    rowGradient.Color = committed
+                end)
+
+                if shell.IsOpen() then
+                    selectStop(1)
+                    rebuildHandles()
+                end
+
+                if callCallback and callback then
+                    pcallCallback(callback, committed)
+                end
+
+                return true
+            end
+
+            function GradientPickerObject:IsEnabled()
+                return enabled
+            end
+
+            function GradientPickerObject:SetEnabled(value_)
+                enabled = value_ == true
+                render()
+                return enabled
+            end
+
+            function GradientPickerObject:Destroy()
+                destroyed = true
+                stopDragging()
+
+                pcall(function()
+                    if self._tooltip then
+                        self._tooltip:Destroy()
+                    end
+                end)
+
+                pcall(function()
+                    shell.Overlay:Destroy()
+                end)
+
+                Row:Destroy()
+                return true
+            end
+
+            attachElementOptions(GradientPickerObject, Row, PreviewButton, { PreviewButton }, options)
+
+            selectStop(1)
+            rebuildHandles()
+            finish(Row)
+
+            return GradientPickerObject
         end
 
         function Tab:CreateDropdown(text, options, callback, itemOrder, customColor, multiSelect, optionsTable)
@@ -8649,7 +10128,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     local success, returned = pcall(result)
 
                     if not success then
-                        warn("MoonLib dropdown options function failed: " .. tostring(returned))
+                        libWarn("MoonLib dropdown options function failed: " .. tostring(returned))
                         return {}
                     end
 
@@ -8657,7 +10136,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 end
 
                 if type(result) ~= "table" then
-                    warn("MoonLib dropdown options must be a table or a function returning a table")
+                    libWarn("MoonLib dropdown options must be a table or a function returning a table")
                     return {}
                 end
 
@@ -8758,9 +10237,9 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 local names, ids = getSelection()
 
                 if isMulti then
-                    callback(names, ids)
+                    pcallCallback(callback, names, ids)
                 else
-                    callback(names[1], ids[1])
+                    pcallCallback(callback, names[1], ids[1])
                 end
             end
 
@@ -9287,7 +10766,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
             function AnnouncementObject:SetColor(color)
                 if typeof(color) ~= "Color3" then
-                    warn("[MoonLib] SetColor expects a Color3")
+                    libWarn("[MoonLib] SetColor expects a Color3")
                     return false
                 end
 
@@ -9334,7 +10813,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 local normalized = normalizeImage(image)
 
                 if not normalized then
-                    warn("[MoonLib] SetIcon expects an image id, rbxassetid or nil to reset")
+                    libWarn("[MoonLib] SetIcon expects an image id, rbxassetid or nil to reset")
                     return false
                 end
 
@@ -9363,6 +10842,46 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         record.TabObject = Tab
 
+        -- ===== Guarded element constructors =====
+        -- Every element factory is pcall-wrapped: a bad argument or an
+        -- internal failure reports via AnnounceError (and the console
+        -- buffer) instead of erroring the caller's script / signal.
+        -- On failure the constructor returns nil.
+        do
+            local guarded = {
+                "CreateLabel", "CreateHeader", "CreateInfoCard", "CreateStatCard",
+                "CreateButton", "CreateDangerButton", "CreateProgress", "CreateToggle",
+                "CreateSlider", "CreateTextbox", "CreateKeybind", "CreateDropdown",
+                "CreateAnnouncement", "CreateColorPicker", "CreateKeybindRecorder",
+                "CreateNumberInput", "CreateCopyButton", "CreateGradientPicker",
+            }
+
+            for _, name in ipairs(guarded) do
+                local original = Tab[name]
+
+                if type(original) == "function" then
+                    Tab[name] = function(tabSelf, ...)
+                        local ok, result = pcall(original, tabSelf, ...)
+
+                        if not ok then
+                            local message = tostring(result)
+                            logConsoleEntry("Error", message, name)
+
+                            pcall(function()
+                                Window:AnnounceError(
+                                    ("MoonLib element %s failed: %s"):format(name, string.sub(message, 1, 120)),
+                                    "MoonLib", 8)
+                            end)
+
+                            return nil
+                        end
+
+                        return result
+                    end
+                end
+            end
+        end
+
         return Tab
     end
 
@@ -9379,7 +10898,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             end
         end
 
-        warn("[MoonLib] No tab named '" .. tostring(name) .. "'")
+        libWarn("[MoonLib] No tab named '" .. tostring(name) .. "'")
         return nil
     end
 
@@ -9440,7 +10959,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local scale = tonumber(value)
 
         if not scale then
-            warn("[MoonLib] SetWindowScale expects a number between 0.5 and 2")
+            libWarn("[MoonLib] SetWindowScale expects a number between 0.5 and 2")
             return false
         end
 
@@ -9577,7 +11096,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:SetProfileRankColor(color)
         if typeof(color) ~= "Color3" then
-            warn("[MoonLib] SetProfileRankColor expects a Color3")
+            libWarn("[MoonLib] SetProfileRankColor expects a Color3")
             return false
         end
 
@@ -9587,7 +11106,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:SetProfileCardColor(color)
         if typeof(color) ~= "Color3" then
-            warn("[MoonLib] SetProfileCardColor expects a Color3")
+            libWarn("[MoonLib] SetProfileCardColor expects a Color3")
             return false
         end
 
@@ -9598,7 +11117,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- Presence bubble controls.
     function Window:SetPresenceColor(color)
         if typeof(color) ~= "Color3" then
-            warn("[MoonLib] SetPresenceColor expects a Color3")
+            libWarn("[MoonLib] SetPresenceColor expects a Color3")
             return false
         end
 
@@ -9622,7 +11141,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         elseif value == "hidden" or value == "off" or value == "none" then
             presenceStyle = "Hidden"
         else
-            warn("[MoonLib] SetPresenceStyle expects 'Dot', 'Ring' or 'Hidden'")
+            libWarn("[MoonLib] SetPresenceStyle expects 'Dot', 'Ring' or 'Hidden'")
             return false
         end
 
@@ -9645,7 +11164,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local normalized = normalizeImage(image)
 
         if not normalized then
-            warn("[MoonLib] SetPresenceImage could not normalize the image")
+            libWarn("[MoonLib] SetPresenceImage could not normalize the image")
             return false
         end
 
@@ -9673,7 +11192,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:SetStateKeybind(keyCode)
         if typeof(keyCode) ~= "EnumItem" or keyCode.EnumType ~= Enum.KeyCode then
-            warn("MoonLib SetStateKeybind expects an Enum.KeyCode value.")
+            libWarn("MoonLib SetStateKeybind expects an Enum.KeyCode value.")
             return false
         end
 
@@ -9720,14 +11239,14 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             -- Fade so existing configs keep working.
             if not transitionFallbackWarned then
                 transitionFallbackWarned = true
-                warn("[MoonLib] SetTabTransition('Jump') was removed; using 'Fade' instead")
+                libWarn("[MoonLib] SetTabTransition('Jump') was removed; using 'Fade' instead")
             end
 
             tabTransition = "Fade"
         elseif value == "none" or value == "off" or value == "disabled" then
             tabTransition = "None"
         else
-            warn("[MoonLib] SetTabTransition expects 'Fade', 'Drop-In', 'Pop', 'Focus', 'Ripple' or 'None'")
+            libWarn("[MoonLib] SetTabTransition expects 'Fade', 'Drop-In', 'Pop', 'Focus', 'Ripple' or 'None'")
             return false
         end
 
@@ -9773,7 +11292,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         end
 
         if rawType == nil then
-            warn("[MoonLib] SetOuterColorAnimation expects an animation type: 'Wave', 'Heartbeat' or 'None'")
+            libWarn("[MoonLib] SetOuterColorAnimation expects an animation type: 'Wave', 'Heartbeat' or 'None'")
             return false
         end
 
@@ -9784,12 +11303,12 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         elseif rawType == "heartbeat" or rawType == "beat" or rawType == "pulse" then
             mode = "Heartbeat"
         else
-            warn("[MoonLib] SetOuterColorAnimation expects 'Wave', 'Heartbeat' or 'None'")
+            libWarn("[MoonLib] SetOuterColorAnimation expects 'Wave', 'Heartbeat' or 'None'")
             return false
         end
 
         if typeof(colorSequence) ~= "ColorSequence" then
-            warn("[MoonLib] SetOuterColorAnimation expects a ColorSequence as its first argument")
+            libWarn("[MoonLib] SetOuterColorAnimation expects a ColorSequence as its first argument")
             return false
         end
 
@@ -9801,7 +11320,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         if speedOptions ~= nil then
             if type(speedOptions) ~= "table" then
-                warn("[MoonLib] SetOuterColorAnimation expects a table as its third argument: { Speed = Hz, Thickness = px }")
+                libWarn("[MoonLib] SetOuterColorAnimation expects a table as its third argument: { Speed = Hz, Thickness = px }")
                 return false
             end
 
@@ -9811,7 +11330,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 hz = tonumber(rawSpeed)
 
                 if hz == nil or hz <= 0 or hz ~= hz or hz == math.huge then
-                    warn("[MoonLib] SetOuterColorAnimation Speed must be a positive finite number (Hz); got " .. tostring(rawSpeed))
+                    libWarn("[MoonLib] SetOuterColorAnimation Speed must be a positive finite number (Hz); got " .. tostring(rawSpeed))
                     return false
                 end
             end
@@ -9823,14 +11342,14 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
                 if requestedThickness == nil or requestedThickness < 0
                     or requestedThickness ~= requestedThickness or requestedThickness == math.huge then
-                    warn("[MoonLib] SetOuterColorAnimation Thickness must be a finite number >= 0; got " .. tostring(rawThickness))
+                    libWarn("[MoonLib] SetOuterColorAnimation Thickness must be a finite number >= 0; got " .. tostring(rawThickness))
                     return false
                 end
             end
 
             for key in pairs(speedOptions) do
                 if key ~= "Speed" and key ~= "Thickness" then
-                    warn("[MoonLib] SetOuterColorAnimation: unknown option '" .. tostring(key) .. "' (ignored)")
+                    libWarn("[MoonLib] SetOuterColorAnimation: unknown option '" .. tostring(key) .. "' (ignored)")
                 end
             end
         end
@@ -9946,6 +11465,345 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         MainFrame.Position = position
     end
 
+    -- =================================================
+    --  Separate console menu
+    -- =================================================
+    -- Floating, draggable menu listing everything MoonLib catches this
+    -- session (announcements, callback crashes, internal warnings).
+    -- NOT modal and NOT clipped by MainFrame: it floats above the
+    -- window like a log console. Window:SeparateConsoleMenu(true|false)
+    -- toggles it; its own X button force-closes it.
+    local consolePanel = nil
+    local consoleCountLabel = nil
+    local consoleListFrame = nil
+    local renderConsoleEntries = nil
+
+    local function formatConsoleEntry(entry)
+        return ("[%s] [%s] %s%s"):format(
+            os.date("%H:%M:%S", entry.timestamp or 0),
+            string.upper(tostring(entry.level or "INFO")),
+            tostring(entry.message or ""),
+            entry.source and (" (" .. tostring(entry.source) .. ")") or "")
+    end
+
+    local function ensureConsoleMenu()
+        if consolePanel then
+            return
+        end
+
+        consolePanel = create("Frame", {
+            Name = "SeparateConsoleMenu",
+            Parent = ScreenGui,
+            BackgroundColor3 = Theme.Panel,
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.new(0, 480, 0, 420),
+            ClipsDescendants = true,
+            Visible = false,
+            ZIndex = 900,
+        })
+        addCorner(consolePanel, 12)
+        addStroke(consolePanel, Theme.ElementStroke, 1, 0.25)
+
+        local Header = create("TextButton", {
+            Name = "Header",
+            Parent = consolePanel,
+            BackgroundColor3 = Theme.PanelLight,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 46),
+            Text = "",
+            AutoButtonColor = false,
+            ZIndex = 901,
+        })
+
+        create("TextLabel", {
+            Name = "Title",
+            Parent = Header,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 16, 0, 0),
+            Size = UDim2.new(0.5, 0, 1, 0),
+            Font = Enum.Font.GothamBold,
+            Text = "Console",
+            TextColor3 = Theme.Text,
+            TextSize = 16,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 902,
+        })
+
+        consoleCountLabel = create("TextLabel", {
+            Name = "EntryCount",
+            Parent = Header,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0.5, 0, 0, 0),
+            Size = UDim2.new(0.32, -30, 1, 0),
+            Font = Enum.Font.Gotham,
+            Text = "0 entries",
+            TextColor3 = Theme.MutedText,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            ZIndex = 902,
+        })
+
+        local CloseButton = create("TextButton", {
+            Name = "Close",
+            Parent = Header,
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -12, 0.5, 0),
+            Size = UDim2.new(0, 30, 0, 30),
+            Font = Enum.Font.GothamBold,
+            Text = "×",
+            TextColor3 = Theme.Text,
+            TextSize = 18,
+            AutoButtonColor = false,
+            ZIndex = 902,
+        })
+        addCorner(CloseButton, 8)
+
+        -- Drag the menu by its header.
+        local dragInput = nil
+        local dragStart = nil
+        local panelStart = Vector2.new(0, 0)
+
+        Header.InputBegan:Connect(function(input)
+            local inputType = input and input.UserInputType
+
+            if inputType == Enum.UserInputType.MouseButton1
+                or inputType == Enum.UserInputType.Touch then
+                dragInput = input
+                dragStart = input.Position
+                panelStart = Vector2.new(consolePanel.Position.X.Offset, consolePanel.Position.Y.Offset)
+            end
+        end)
+
+        UserInputService.InputChanged:Connect(function(input)
+            if dragInput and input == dragInput and dragStart then
+                local delta = input.Position - dragStart
+                consolePanel.Position = UDim2.new(0.5, panelStart.X + delta.X, 0.5, panelStart.Y + delta.Y)
+            end
+        end)
+
+        UserInputService.InputEnded:Connect(function(input)
+            if input == dragInput then
+                dragInput = nil
+                dragStart = nil
+            end
+        end)
+
+        consoleListFrame = create("ScrollingFrame", {
+            Name = "Entries",
+            Parent = consolePanel,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 8, 0, 52),
+            Size = UDim2.new(1, -16, 1, -104),
+            ScrollBarThickness = 4,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+            ScrollBarImageColor3 = Theme.Blue,
+            ZIndex = 901,
+        })
+
+        create("UIListLayout", {
+            Parent = consoleListFrame,
+            FillDirection = Enum.FillDirection.Vertical,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 4),
+        })
+
+        create("UIPadding", {
+            Parent = consoleListFrame,
+            PaddingTop = UDim.new(0, 2),
+            PaddingBottom = UDim.new(0, 2),
+            PaddingLeft = UDim.new(0, 2),
+            PaddingRight = UDim.new(0, 2),
+        })
+
+        local Footer = create("Frame", {
+            Name = "Footer",
+            Parent = consolePanel,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 8, 1, -46),
+            Size = UDim2.new(1, -16, 0, 38),
+            ZIndex = 901,
+        })
+
+        local copyAllButton = create("TextButton", {
+            Name = "CopyAll",
+            Parent = Footer,
+            BackgroundColor3 = Theme.PanelLight,
+            BorderSizePixel = 0,
+            Size = UDim2.new(0, 110, 0, 30),
+            Font = Enum.Font.GothamBold,
+            Text = "Copy all",
+            TextColor3 = Theme.Text,
+            TextSize = 13,
+            AutoButtonColor = false,
+            ZIndex = 902,
+        })
+        addCorner(copyAllButton, 8)
+
+        local clearButton = create("TextButton", {
+            Name = "Clear",
+            Parent = Footer,
+            BackgroundColor3 = Theme.PanelLight,
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, 0, 0, 0),
+            Size = UDim2.new(0, 90, 0, 30),
+            Font = Enum.Font.GothamBold,
+            Text = "Clear",
+            TextColor3 = Theme.MutedText,
+            TextSize = 13,
+            AutoButtonColor = false,
+            ZIndex = 902,
+        })
+        addCorner(clearButton, 8)
+
+        local function entryRow(entry, layoutOrder)
+            local level = tostring(entry.level or "Info")
+            local levelColor = stateColor(level, nil) or Theme.Blue
+
+            local row = create("Frame", {
+                Name = "Entry",
+                Parent = consoleListFrame,
+                BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 40),
+                LayoutOrder = layoutOrder,
+                ZIndex = 902,
+            })
+            addCorner(row, 7)
+
+            create("Frame", {
+                Name = "LevelBar",
+                Parent = row,
+                BackgroundColor3 = levelColor,
+                BorderSizePixel = 0,
+                Size = UDim2.new(0, 4, 1, 0),
+                ZIndex = 903,
+            })
+
+            create("TextLabel", {
+                Name = "Time",
+                Parent = row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 12, 0, 0),
+                Size = UDim2.new(0, 56, 1, 0),
+                Font = Enum.Font.Code,
+                Text = os.date("%H:%M:%S", entry.timestamp or 0),
+                TextColor3 = Theme.MutedText,
+                TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                ZIndex = 903,
+            })
+
+            create("TextLabel", {
+                Name = "Message",
+                Parent = row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 72, 0, 0),
+                Size = UDim2.new(1, -130, 1, 0),
+                Font = Enum.Font.Gotham,
+                Text = tostring(entry.message or ""),
+                TextColor3 = Theme.Text,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 903,
+            })
+
+            create("TextLabel", {
+                Name = "Level",
+                Parent = row,
+                BackgroundTransparency = 1,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -10, 0.5, 0),
+                Size = UDim2.new(0, 46, 0, 16),
+                Font = Enum.Font.Code,
+                Text = string.upper(level),
+                TextColor3 = levelColor,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                ZIndex = 903,
+            })
+        end
+
+        renderConsoleEntries = function()
+            for _, child in ipairs(consoleListFrame:GetChildren()) do
+                if child.Name == "Entry" or child.Name == "Empty" then
+                    child:Destroy()
+                end
+            end
+
+            local entries = getConsoleEntries()
+            consoleCountLabel.Text = ("%d entr%s"):format(#entries, #entries == 1 and "y" or "ies")
+
+            if #entries == 0 then
+                create("TextLabel", {
+                    Name = "Empty",
+                    Parent = consoleListFrame,
+                    BackgroundTransparency = 1,
+                    Size = UDim2.new(1, 0, 0, 60),
+                    Font = Enum.Font.Gotham,
+                    Text = "Nothing logged yet",
+                    TextColor3 = Theme.MutedText,
+                    TextSize = 13,
+                    TextXAlignment = Enum.TextXAlignment.Center,
+                    ZIndex = 902,
+                })
+                return
+            end
+
+            for index, entry in ipairs(entries) do
+                entryRow(entry, index)
+            end
+        end
+
+        consoleListeners[#consoleListeners + 1] = function()
+            if consolePanel and consolePanel.Visible and renderConsoleEntries then
+                pcall(renderConsoleEntries)
+            end
+        end
+
+        CloseButton.MouseButton1Click:Connect(function()
+            Window:SeparateConsoleMenu(false)
+        end)
+
+        clearButton.MouseButton1Click:Connect(function()
+            clearConsoleBuffer()
+            renderConsoleEntries()
+        end)
+
+        copyAllButton.MouseButton1Click:Connect(function()
+            local lines = {}
+
+            for _, entry in ipairs(getConsoleEntries()) do
+                lines[#lines + 1] = formatConsoleEntry(entry)
+            end
+
+            MoonLib:CopyToClipboard(table.concat(lines, "\n"))
+        end)
+    end
+
+    -- Show (or force-close) the floating console menu. It logs
+    -- everything MoonLib catches this session: announcements, callback
+    -- crashes and internal warnings -- with Info/Success/Warn/Error
+    -- colour coding. The X button on the menu closes it too.
+    function Window:SeparateConsoleMenu(state)
+        ensureConsoleMenu()
+        local show = state == true
+        consolePanel.Visible = show
+
+        if show and renderConsoleEntries then
+            renderConsoleEntries()
+        end
+
+        return show
+    end
+
     function Window:Destroy()
         if destroyed then
             return
@@ -9997,6 +11855,8 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             announcementType = "Info",
             announcementDuration = 0,
         }
+
+        logConsoleEntry("Info", messageText ~= "" and messageText or resolvedTitle, "announcement")
 
         toastOrder = toastOrder + 1
 
@@ -10311,7 +12171,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local lowered = string.lower(tostring(state or ""))
 
         if not announceSoundStates[lowered] then
-            warn("[MoonLib] SetAnnounceSound expects 'Info', 'Success', 'Warn', 'Error' or 'Custom'")
+            libWarn("[MoonLib] SetAnnounceSound expects 'Info', 'Success', 'Warn', 'Error' or 'Custom'")
             return false
         end
 
@@ -10358,7 +12218,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local normalized = normalizeImage(image)
 
         if not normalized then
-            warn("[MoonLib] SetAnnounceCustomIcon expects an image id, rbxassetid or nil to reset")
+            libWarn("[MoonLib] SetAnnounceCustomIcon expects an image id, rbxassetid or nil to reset")
             return false
         end
 
@@ -10432,7 +12292,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- setters and by the theme system.
     local function swapColor(key, value)
         if typeof(value) ~= "Color3" then
-            warn("[MoonLib] '" .. tostring(key) .. "' expects a Color3")
+            libWarn("[MoonLib] '" .. tostring(key) .. "' expects a Color3")
             return false
         end
 
@@ -10856,7 +12716,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:SetTabActiveColor(value)
         if typeof(value) ~= "Color3" then
-            warn("[MoonLib] SetTabActiveColor expects a Color3")
+            libWarn("[MoonLib] SetTabActiveColor expects a Color3")
             return false
         end
 
@@ -10918,7 +12778,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     function Window:SetTabsStrokeColor(value)
         if typeof(value) ~= "Color3" then
-            warn("[MoonLib] SetTabsStrokeColor expects a Color3")
+            libWarn("[MoonLib] SetTabsStrokeColor expects a Color3")
             return false
         end
 
@@ -10932,7 +12792,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         value = tonumber(value)
 
         if not value or value < 0 then
-            warn("[MoonLib] SetTabStrokeThickness expects a number >= 0 (0 disables the stroke)")
+            libWarn("[MoonLib] SetTabStrokeThickness expects a number >= 0 (0 disables the stroke)")
             return false
         end
 
@@ -10946,7 +12806,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         value = tonumber(value)
 
         if value == nil then
-            warn("[MoonLib] SetTabStrokeTransparency expects a number")
+            libWarn("[MoonLib] SetTabStrokeTransparency expects a number")
             return false
         end
 
@@ -10981,7 +12841,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local value = tonumber(radius)
 
         if value == nil then
-            warn("[MoonLib] SetCornerRadius expects a number of pixels")
+            libWarn("[MoonLib] SetCornerRadius expects a number of pixels")
             return false
         end
 
@@ -11008,7 +12868,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
         for key in pairs(themeTable) do
             if not themeableKeys[key] then
-                warn("[MoonLib] Unknown theme key '" .. tostring(key) .. "' - ignored")
+                libWarn("[MoonLib] Unknown theme key '" .. tostring(key) .. "' - ignored")
             end
         end
 
@@ -11051,7 +12911,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 tabStroke.Color = themeTable.TabsStrokeColor
                 tabStrokeChanged = true
             else
-                warn("[MoonLib] TabsStrokeColor expects a Color3")
+                libWarn("[MoonLib] TabsStrokeColor expects a Color3")
             end
         end
 
@@ -11062,7 +12922,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 tabStroke.Thickness = value
                 tabStrokeChanged = true
             else
-                warn("[MoonLib] TabStrokeThickness expects a number >= 0 (0 disables the stroke)")
+                libWarn("[MoonLib] TabStrokeThickness expects a number >= 0 (0 disables the stroke)")
             end
         end
 
@@ -11073,7 +12933,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 tabStroke.Transparency = math.clamp(value, 0, 1)
                 tabStrokeChanged = true
             else
-                warn("[MoonLib] TabStrokeTransparency expects a number")
+                libWarn("[MoonLib] TabStrokeTransparency expects a number")
             end
         end
 
@@ -11090,7 +12950,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             if type(themeTable.TabTransition) == "string" then
                 self:SetTabTransition(themeTable.TabTransition)
             else
-                warn("[MoonLib] TabTransition expects a string like 'Fade'")
+                libWarn("[MoonLib] TabTransition expects a string like 'Fade'")
             end
         end
 
@@ -11108,7 +12968,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                     Thickness = outerValue.Thickness,
                 })
             else
-                warn("[MoonLib] OuterColorAnimation expects false or { ColorSequence=, AnimationType=, Speed=?, Thickness=? }")
+                libWarn("[MoonLib] OuterColorAnimation expects false or { ColorSequence=, AnimationType=, Speed=?, Thickness=? }")
             end
         end
 
@@ -11219,7 +13079,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local theme = RegisteredThemes[tostring(name)]
 
         if not theme then
-            warn("[MoonLib] No theme registered under '" .. tostring(name) .. "'")
+            libWarn("[MoonLib] No theme registered under '" .. tostring(name) .. "'")
             return false
         end
 
@@ -11242,7 +13102,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local theme, err = decodeThemeToken(token)
 
         if theme == nil then
-            warn("[MoonLib] ThemeImport: " .. tostring(err))
+            libWarn("[MoonLib] ThemeImport: " .. tostring(err))
             return false
         end
 
@@ -11265,7 +13125,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
                 local registered, regErr = registerThemeInternal(tostring(name), theme)
 
                 if not registered then
-                    warn("[MoonLib] ThemeImport: " .. tostring(regErr))
+                    libWarn("[MoonLib] ThemeImport: " .. tostring(regErr))
                     -- keep the preview alive; nothing to roll back
                     return false
                 end
@@ -11298,7 +13158,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
             local registered, regErr = registerThemeInternal(tostring(name), theme)
 
             if not registered then
-                warn("[MoonLib] ThemeImport: " .. tostring(regErr))
+                libWarn("[MoonLib] ThemeImport: " .. tostring(regErr))
                 return false
             end
         end
@@ -11309,7 +13169,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     -- Keep the currently previewed theme for good.
     function Window:ThemeImportConfirm()
         if not pendingThemePreview then
-            warn("[MoonLib] ThemeImportConfirm: no theme preview pending")
+            libWarn("[MoonLib] ThemeImportConfirm: no theme preview pending")
             return false
         end
 
@@ -11323,7 +13183,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
         local pending = pendingThemePreview
 
         if not pending then
-            warn("[MoonLib] ThemeImportRevert: no theme preview pending")
+            libWarn("[MoonLib] ThemeImportRevert: no theme preview pending")
             return false
         end
 
@@ -11345,6 +13205,112 @@ function MoonLib:CreateWindow(title, windowImage, theme)
     return Window
 end
 
+-- Minimal standalone panel shown when MoonLib:CreateWindow fails mid
+-- init: a visible "MoonLib could not load" notice with the reason and
+-- a dismiss button. Parented executor-safe, like the main UI.
+local function buildFallbackWindow(reason)
+    local screenGui = nil
+
+    pcall(function()
+        screenGui = create("ScreenGui", {
+            Name = "MoonLib_ErrorFallback",
+            Parent = getGuiParent(),
+            ResetOnSpawn = false,
+            IgnoreGuiInset = true,
+            ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+            DisplayOrder = 999999,
+        })
+        protectGui(screenGui)
+    end)
+
+    pcall(function()
+        local panel = create("Frame", {
+            Name = "FallbackPanel",
+            Parent = screenGui or nil,
+            BackgroundColor3 = Color3.fromRGB(36, 41, 61),
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.new(0, 420, 0, 150),
+            ZIndex = 100,
+        })
+        addCorner(panel, 12)
+
+        create("TextLabel", {
+            Name = "Title",
+            Parent = panel,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 18, 0, 12),
+            Size = UDim2.new(1, -36, 0, 26),
+            Font = Enum.Font.GothamBold,
+            Text = "MoonLib could not load",
+            TextColor3 = Color3.fromRGB(255, 120, 120),
+            TextSize = 17,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 101,
+        })
+
+        create("TextLabel", {
+            Name = "Reason",
+            Parent = panel,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 18, 0, 42),
+            Size = UDim2.new(1, -36, 0, 56),
+            Font = Enum.Font.Gotham,
+            Text = string.sub(tostring(reason), 1, 220),
+            TextColor3 = Color3.fromRGB(226, 232, 240),
+            TextSize = 12,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+            ZIndex = 101,
+        })
+
+        local dismiss = create("TextButton", {
+            Name = "Dismiss",
+            Parent = panel,
+            BackgroundColor3 = Color3.fromRGB(88, 101, 242),
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 18, 1, -42),
+            Size = UDim2.new(0, 120, 0, 30),
+            Font = Enum.Font.GothamBold,
+            Text = "Dismiss",
+            TextColor3 = Color3.fromRGB(255, 255, 255),
+            TextSize = 13,
+            AutoButtonColor = false,
+            ZIndex = 101,
+        })
+        addCorner(dismiss, 8)
+
+        dismiss.MouseButton1Click:Connect(function()
+            if screenGui and screenGui.Parent then
+                screenGui:Destroy()
+            end
+        end)
+    end)
+
+    return nil
+end
+
+-- MoonLib:CreateWindow survives its own init failure: on any error the
+-- caller gets nil, a visible fallback panel, and a warn/console entry,
+-- instead of a silently dead window.
+function MoonLib:CreateWindow(title, windowImage, theme)
+    local ok, windowOrError = pcall(createWindowImpl, title, windowImage, theme)
+
+    if ok then
+        return windowOrError
+    end
+
+    local reason = tostring(windowOrError)
+    libWarn("[MoonLib] Window failed to load: " .. reason)
+    logConsoleEntry("Error", reason, "CreateWindow")
+
+    pcall(buildFallbackWindow, reason)
+
+    return nil
+end
+
 -- =====================================================
 --  Theme registry (shared between all windows)
 -- =====================================================
@@ -11355,7 +13321,7 @@ function MoonLib:RegisterTheme(name, theme)
     local success, err = registerThemeInternal(name, theme)
 
     if not success then
-        warn("[MoonLib] " .. tostring(err))
+        libWarn("[MoonLib] " .. tostring(err))
         return false
     end
 
@@ -11398,29 +13364,47 @@ MoonLib.Description = Description
 -- MoonLib:Help() prints the quick index.
 -- MoonLib:Help("Themes") prints one section.
 -- Topics (case-insensitive): Themes, Announce, Window, Tabs, Elements.
+-- Help body strings are built lazily (and cached) from the
+-- helpEntries table, so documentation has exactly one source.
+local helpEntryBody = {}
+
+local function helpBody(name)
+    local cached = helpEntryBody[name]
+
+    if cached == nil then
+        cached = table.concat(helpEntries[name], "\n")
+        helpEntryBody[name] = cached
+    end
+
+    return cached
+end
+
 function MoonLib:Help(topic)
     if topic == nil then
-        print(table.concat(Description.Order, "\n"))
+        print(helpBody("Order"))
         return true
     end
 
-    local key
-
-    for name in pairs(Description) do
+    for name in pairs(helpEntries) do
         if name ~= "Order" and string.lower(name) == string.lower(tostring(topic)) then
-            key = name
-            break
+            print(helpBody(name))
+            return true
         end
     end
 
-    if key then
-        print(Description[key])
-        return true
+    local topics = {}
+
+    for name in pairs(helpEntries) do
+        if name ~= "Order" then
+            topics[#topics + 1] = name
+        end
     end
 
-    warn(
+    table.sort(topics)
+
+    libWarn(
         "[MoonLib] Unknown help topic '" .. tostring(topic)
-        .. "'. Topics: Themes, Announce, Window, Tabs, Elements"
+        .. "'. Topics: " .. table.concat(topics, ", ")
     )
 
     return false
