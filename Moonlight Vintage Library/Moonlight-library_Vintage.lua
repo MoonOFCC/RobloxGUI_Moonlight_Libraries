@@ -1006,6 +1006,63 @@ local colorTagProperties = {
 -- swaps and desync irreversibly.
 local badgeOnlyKeys = { BadgeColor = true, BadgeTextColor = true }
 
+-- Remove an object from the theme-swap recolor registry, so its
+-- colors stay fixed regardless of theme changes (the console's
+-- semantic rows and the toast probes rely on this).
+local function untagObjectColors(object)
+    if not object then
+        return
+    end
+
+    for index = #colorTags, 1, -1 do
+        if colorTags[index].object == object then
+            table.remove(colorTags, index)
+        end
+    end
+end
+
+-- Semantic colors (console severity rows, custom caller colors,
+-- the expansion accent strip) must survive theme swaps untouched.
+-- Tags alone are not enough: SetMainColor repaints objects by pure
+-- value equality (replaceColorInGui), so semantically-fixed objects
+-- carry an attribute both recolor paths respect.
+local function markSemanticColor(object)
+    if not object then
+        return
+    end
+
+    pcall(function()
+        object:SetAttribute("MoonSemanticColor", true)
+    end)
+end
+
+local function isSemanticColor(object)
+    local ok, value = pcall(function()
+        return object:GetAttribute("MoonSemanticColor")
+    end)
+
+    return ok and value == true
+end
+
+-- Pin every object in a toast/banner that carries the caller's own
+-- custom accent, so a theme swap can never repaint them: explicit
+-- caller colors are intentional and stay exactly as they were made.
+local function pinCustomAccent(object, accent)
+    if typeof(accent) ~= "Color3" then
+        return
+    end
+
+    for _, descendant in ipairs(object:GetDescendants()) do
+        for _, property in ipairs({ "BackgroundColor3", "TextColor3", "ImageColor3", "Color" }) do
+            pcall(function()
+                if descendant[property] == accent then
+                    descendant:SetAttribute("MoonSemanticColor", true)
+                end
+            end)
+        end
+    end
+end
+
 local function tagObjectColors(object, onlyKey)
     if not object then
         return
@@ -1076,7 +1133,9 @@ local function recolorTagged(key, oldValue, newValue)
                 return object[tag.property]
             end)
 
-            if not ok then
+            if isSemanticColor(object) then
+                table.remove(colorTags, index)
+            elseif not ok then
                 table.remove(colorTags, index)
             elseif current == oldValue then
                 pcall(function()
@@ -2272,12 +2331,13 @@ local consoleBuffer = {}
 local consoleListeners = {}
 local CONSOLE_BUFFER_LIMIT = 300
 
-local function logConsoleEntry(level, message, source)
+local function logConsoleEntry(level, message, source, color)
     local entry = {
         timestamp = os.time(),
         level = level or "Info",
         message = tostring(message),
         source = source,
+        color = (typeof(color) == "Color3") and color or nil,
     }
 
     consoleBuffer[#consoleBuffer + 1] = entry
@@ -2302,6 +2362,7 @@ local function getConsoleEntries()
             level = entry.level,
             message = entry.message,
             source = entry.source,
+            color = entry.color,
         }
     end
 
@@ -5364,7 +5425,7 @@ local function createWindowImpl(title, windowImage, theme)
             announcementDuration = duration,
         }
 
-        logConsoleEntry(normalizedState, tostring(message or ""), "announcement")
+        logConsoleEntry(normalizedState, tostring(message or ""), "announcement", announceAccent(normalizedState, customColor))
 
         -- Focus mode: the suppressed toast is history-only (Errors
         -- always pierce the focus mode).
@@ -5466,6 +5527,7 @@ local function createWindowImpl(title, windowImage, theme)
         addCorner(toast, 12)
         local stroke = addStroke(toast, accent, 2, 0.05)
 
+
         -- Body sounds (ClickSound fires when the toast body is
         -- pressed, Hover/Unhover on enter/leave). Options come from
         -- the announce call (table form or trailing argument).
@@ -5522,7 +5584,7 @@ local function createWindowImpl(title, windowImage, theme)
 
         addStroke(iconCircle, accent, 1, 0.25)
 
-        create("TextLabel", {
+        local toastTitleLabel = create("TextLabel", {
             Name = "Title",
             Parent = toast,
             BackgroundTransparency = 1,
@@ -5530,7 +5592,7 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(1, -110 - actionWidth, 0, 19),
             Font = Enum.Font.GothamBold,
             Text = tostring(resolvedTitle),
-            TextColor3 = Theme.Text,
+            TextColor3 = textColorFor(Theme.Card),
             TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
@@ -5554,13 +5616,24 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(1, 0, 1, 0),
             Font = Enum.Font.Gotham,
             Text = messageText,
-            TextColor3 = Theme.SecondaryText,
+            TextColor3 = textColorFor(Theme.Card),
             TextSize = 12,
             TextWrapped = true,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextYAlignment = Enum.TextYAlignment.Top,
             ZIndex = 501,
         })
+
+        registerDynamicRefresher(function()
+            if toast.Parent == nil then
+                return false
+            end
+
+            local toastTextColor = textColorFor(Theme.Card)
+            toastTitleLabel.TextColor3 = toastTextColor
+            messageLabel.TextColor3 = toastTextColor
+            return true
+        end)
 
         local close = create("TextButton", {
             Name = "Dismiss",
@@ -5683,6 +5756,11 @@ local function createWindowImpl(title, windowImage, theme)
                     dismissToast(toast, stroke, progress)
                 end
             end)
+        end
+
+        -- Explicit caller-chosen custom accents stay exactly as made.
+        if normalizedState == "Custom" and typeof(customColor) == "Color3" then
+            pinCustomAccent(toast, accent)
         end
 
         recentToasts[#recentToasts + 1] = {
@@ -10571,6 +10649,8 @@ local function createWindowImpl(title, windowImage, theme)
             local currentState = normalizeAnnouncementState(state)
             local accent = announceAccent(currentState, customAccent)
 
+            logConsoleEntry(currentState, tostring(message or ""), "announcement", accent)
+
             local Banner = create("Frame", {
                 Name = "Announcement",
                 Parent = Page,
@@ -10662,6 +10742,10 @@ local function createWindowImpl(title, windowImage, theme)
             end
 
             refreshBannerIcon()
+
+            if currentState == "Custom" and typeof(customAccent) == "Color3" then
+                pinCustomAccent(Banner, accent)
+            end
 
             local TitleLabel = create("TextLabel", {
                 Name = "Title",
@@ -11517,7 +11601,7 @@ local function createWindowImpl(title, windowImage, theme)
         local TopStrip = create("Frame", {
             Name = "TopStrip",
             Parent = consolePanel,
-            BackgroundColor3 = Theme.PanelLight,
+            BackgroundColor3 = Theme.MainBackground,
             BorderSizePixel = 0,
             Size = UDim2.new(1, 0, 0, 46),
             ZIndex = 901,
@@ -11527,7 +11611,7 @@ local function createWindowImpl(title, windowImage, theme)
         create("Frame", {
             Name = "TopFill",
             Parent = consolePanel,
-            BackgroundColor3 = Theme.PanelLight,
+            BackgroundColor3 = Theme.MainBackground,
             BorderSizePixel = 0,
             Position = UDim2.new(0, 0, 0, 12),
             Size = UDim2.new(1, 0, 0, 34),
@@ -11569,7 +11653,12 @@ local function createWindowImpl(title, windowImage, theme)
             dragInput = nil,
         }
 
-        create("TextLabel", {
+        -- The Clear button only works while the log has entries (see
+        -- refreshClearButton); otherwise it stays in a dimmed,
+        -- unclickable state.
+        local clearButtonEnabled = false
+
+        local consoleTitleLabel = create("TextLabel", {
             Name = "Title",
             Parent = Header,
             BackgroundTransparency = 1,
@@ -11577,7 +11666,7 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(0.5, 0, 1, 0),
             Font = Enum.Font.GothamBold,
             Text = "Console",
-            TextColor3 = Theme.Text,
+            TextColor3 = textColorFor(Theme.MainBackground),
             TextSize = 16,
             TextXAlignment = Enum.TextXAlignment.Left,
             ZIndex = 902,
@@ -11591,7 +11680,7 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(0.32, -30, 1, 0),
             Font = Enum.Font.Gotham,
             Text = "0 entries",
-            TextColor3 = Theme.MutedText,
+            TextColor3 = textColorFor(Theme.MainBackground),
             TextSize = 12,
             TextXAlignment = Enum.TextXAlignment.Right,
             ZIndex = 902,
@@ -11700,12 +11789,12 @@ local function createWindowImpl(title, windowImage, theme)
         local copyAllButton = create("TextButton", {
             Name = "CopyAll",
             Parent = Footer,
-            BackgroundColor3 = Theme.PanelLight,
+            BackgroundColor3 = Theme.Blue,
             BorderSizePixel = 0,
             Size = UDim2.new(0, 110, 0, 30),
             Font = Enum.Font.GothamBold,
             Text = "Copy all",
-            TextColor3 = Theme.Text,
+            TextColor3 = textColorFor(Theme.Blue),
             TextSize = 13,
             AutoButtonColor = false,
             ZIndex = 902,
@@ -11715,23 +11804,274 @@ local function createWindowImpl(title, windowImage, theme)
         local clearButton = create("TextButton", {
             Name = "Clear",
             Parent = Footer,
-            BackgroundColor3 = Theme.PanelLight,
+            BackgroundColor3 = Theme.Blue,
             BorderSizePixel = 0,
             AnchorPoint = Vector2.new(1, 0),
             Position = UDim2.new(1, 0, 0, 0),
             Size = UDim2.new(0, 90, 0, 30),
             Font = Enum.Font.GothamBold,
             Text = "Clear",
-            TextColor3 = Theme.MutedText,
+            TextColor3 = textColorFor(Theme.Blue),
             TextSize = 13,
             AutoButtonColor = false,
             ZIndex = 902,
         })
         addCorner(clearButton, 8)
 
+        local function refreshClearButton()
+            clearButtonEnabled = #getConsoleEntries() > 0
+
+            if clearButtonEnabled then
+                clearButton.BackgroundColor3 = Theme.Blue
+                clearButton.TextColor3 = textColorFor(Theme.Blue)
+            else
+                clearButton.BackgroundColor3 = Theme.PanelLight
+                clearButton.TextColor3 = Theme.MutedText
+            end
+
+            return clearButtonEnabled
+        end
+
+        -- Console click-through fix: Roblox GuiObjects only sink input
+        -- when Active is true. Frames/TextLabels default to false, so
+        -- clicks "through" the console were landing on buttons behind
+        -- it. Sweep every object in the panel (called after static
+        -- build and after each row render) and flip Active on.
+        local function sinkConsoleInput()
+            pcall(function()
+                if consolePanel then
+                    consolePanel.Active = true
+                end
+            end)
+
+            if not consolePanel then
+                return
+            end
+
+            for _, child in ipairs(consolePanel:GetDescendants()) do
+                pcall(function()
+                    child.Active = true
+                end)
+            end
+        end
+
+        -- Expanded entry view: a fixed "extra menu" pinned to the
+        -- middle of the console. Backdrop swallows clicks (and closes
+        -- the view); the X button top-right closes it too.
+        local expandBackdrop = nil
+        local expandPanel = nil
+        local expandCanvasGroup = nil
+        local expandAccent = nil
+        local expandTitle = nil
+        local expandMeta = nil
+        local expandBody = nil
+
+        local function closeExpand()
+            if expandBackdrop then
+                expandBackdrop.Visible = false
+            end
+
+            if expandPanel then
+                expandPanel.Visible = false
+            end
+        end
+
+        local function openExpand(entry)
+            if not expandPanel or not expandBackdrop then
+                return
+            end
+
+            local level = tostring(entry.level or "Info")
+            local levelColor = (typeof(entry.color) == "Color3") and entry.color or stateColor(level, nil) or Theme.Blue
+            -- Info entries adopt the live window accent (the rows do the
+            -- same); severity and custom rows keep their own colors.
+            local displayColor = (level == "Info") and Theme.Blue or levelColor
+            local timestamp = tonumber(entry.timestamp) or os.time()
+            local message = tostring(entry.message or "")
+            local source = tostring(entry.source or "console")
+
+            expandAccent.BackgroundColor3 = displayColor
+            local accentSemantic = level ~= "Info"
+            pcall(function()
+                expandAccent:SetAttribute("MoonSemanticColor", accentSemantic)
+            end)
+            untagObjectColors(expandAccent)
+
+            if not accentSemantic then
+                tagObjectColors(expandAccent)
+            end
+
+            expandTitle.Text = "Console entry"
+
+            local hex = string.format(
+                "#%02X%02X%02X",
+                math.floor(displayColor.R * 255 + 0.5),
+                math.floor(displayColor.G * 255 + 0.5),
+                math.floor(displayColor.B * 255 + 0.5))
+
+            expandMeta.Text = string.format(
+                '<font color="%s">%s</font>  ·  %s  ·  %s',
+                hex,
+                string.upper(level),
+                os.date("%Y-%m-%d %H:%M:%S", timestamp),
+                source)
+
+            expandBody.Text = message
+
+            -- Rough height estimate for the inner label; real clients
+            -- also auto-size it, but the mock just stores numbers.
+            local maxCols = 52
+            local lines = 0
+
+            for line in (message .. "\n"):gmatch("(.-)\n") do
+                lines = lines + math.max(1, math.ceil(#line / maxCols))
+            end
+
+            expandBody.Size = UDim2.new(1, -20, 0, math.max(lines * 17 + 12, 17 + 12))
+
+            expandBackdrop.Visible = true
+            expandPanel.Visible = true
+        end
+
+        expandBackdrop = create("TextButton", {
+            Name = "ExpandBackdrop",
+            Parent = consolePanel,
+            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 0.55,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 1, 0),
+            Text = "",
+            AutoButtonColor = false,
+            Visible = false,
+            ZIndex = 940,
+        })
+        expandBackdrop.MouseButton1Click:Connect(function()
+            closeExpand()
+        end)
+
+        expandPanel = create("Frame", {
+            Name = "ExpandPanel",
+            Parent = consolePanel,
+            BackgroundColor3 = Theme.Card,
+            BackgroundTransparency = 0,
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.new(1, -56, 0, 216),
+            ClipsDescendants = true,
+            Visible = false,
+            Active = true,
+            ZIndex = 945,
+        })
+        addCorner(expandPanel, 10)
+        addStroke(expandPanel, Theme.ElementStroke, 1, 0.2)
+
+        expandCanvasGroup = create("CanvasGroup", {
+            Name = "ExpandCanvasGroup",
+            Parent = expandPanel,
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 1, 0),
+            Active = true,
+            ZIndex = 945,
+        })
+        addCorner(expandCanvasGroup, 10)
+
+        expandAccent = create("Frame", {
+            Name = "ExpandAccent",
+            Parent = expandCanvasGroup,
+            BackgroundColor3 = Theme.Blue,
+            BorderSizePixel = 0,
+            Size = UDim2.new(0, 4, 1, 0),
+            Active = true,
+            ZIndex = 946,
+        })
+
+        expandTitle = create("TextLabel", {
+            Name = "ExpandedTitle",
+            Parent = expandPanel,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 16, 0, 10),
+            Size = UDim2.new(1, -64, 0, 20),
+            Font = Enum.Font.GothamBold,
+            Text = "Console entry",
+            TextColor3 = Theme.Text,
+            TextSize = 15,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 946,
+        })
+
+        expandMeta = create("TextLabel", {
+            Name = "ExpandedMeta",
+            Parent = expandPanel,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 16, 0, 32),
+            Size = UDim2.new(1, -32, 0, 15),
+            Font = Enum.Font.Code,
+            RichText = true,
+            Text = "",
+            TextColor3 = Theme.MutedText,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 946,
+        })
+
+        local expandScroll = create("ScrollingFrame", {
+            Name = "ExpandedScroll",
+            Parent = expandPanel,
+            BackgroundColor3 = Theme.MainBackground,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 12, 0, 54),
+            Size = UDim2.new(1, -24, 1, -66),
+            ScrollBarThickness = 4,
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+            ScrollBarImageColor3 = Theme.Blue,
+            Active = true,
+            ZIndex = 946,
+        })
+        addCorner(expandScroll, 8)
+
+        expandBody = create("TextLabel", {
+            Name = "ExpandedMessage",
+            Parent = expandScroll,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 10, 0, 6),
+            Size = UDim2.new(1, -20, 0, 40),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            Font = Enum.Font.Code,
+            Text = "",
+            TextWrapped = true,
+            TextColor3 = Theme.Text,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+            ZIndex = 947,
+        })
+
+        local expandClose = create("TextButton", {
+            Name = "ExpandClose",
+            Parent = expandPanel,
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, -8, 0, 6),
+            Size = UDim2.new(0, 26, 0, 26),
+            Font = Enum.Font.GothamBold,
+            Text = "×",
+            TextColor3 = Theme.MutedText,
+            TextSize = 17,
+            AutoButtonColor = false,
+            ZIndex = 947,
+        })
+        expandClose.MouseButton1Click:Connect(function()
+            closeExpand()
+        end)
+
+        sinkConsoleInput()
+
         local function entryRow(entry, layoutOrder)
             local level = tostring(entry.level or "Info")
-            local levelColor = stateColor(level, nil) or Theme.Blue
+            local levelColor = (typeof(entry.color) == "Color3") and entry.color or stateColor(level, nil) or Theme.Blue
 
             local row = create("Frame", {
                 Name = "Entry",
@@ -11744,7 +12084,11 @@ local function createWindowImpl(title, windowImage, theme)
             })
             addCorner(row, 7)
 
-            create("Frame", {
+            -- Info rows adopt the accent (tagged at creation); severity
+            -- and custom rows are pinned forever.
+            local tracksAccent = level == "Info"
+
+            local levelBar = create("Frame", {
                 Name = "LevelBar",
                 Parent = row,
                 BackgroundColor3 = levelColor,
@@ -11752,6 +12096,11 @@ local function createWindowImpl(title, windowImage, theme)
                 Size = UDim2.new(0, 4, 1, 0),
                 ZIndex = 903,
             })
+
+            if not tracksAccent then
+                untagObjectColors(levelBar)
+                markSemanticColor(levelBar)
+            end
 
             create("TextLabel", {
                 Name = "Time",
@@ -11782,7 +12131,7 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 903,
             })
 
-            create("TextLabel", {
+            local levelLabel = create("TextLabel", {
                 Name = "Level",
                 Parent = row,
                 BackgroundTransparency = 1,
@@ -11796,6 +12145,25 @@ local function createWindowImpl(title, windowImage, theme)
                 TextXAlignment = Enum.TextXAlignment.Right,
                 ZIndex = 903,
             })
+            if not tracksAccent then
+                untagObjectColors(levelLabel)
+                markSemanticColor(levelLabel)
+            end
+
+            -- Whole row expands the entry into the fixed "extra menu".
+            local expandButton = create("TextButton", {
+                Name = "Expand",
+                Parent = row,
+                BackgroundTransparency = 1,
+                Position = UDim2.new(0, 0, 0, 0),
+                Size = UDim2.new(1, 0, 1, 0),
+                Text = "",
+                AutoButtonColor = false,
+                ZIndex = 905,
+            })
+            expandButton.MouseButton1Click:Connect(function()
+                openExpand(entry)
+            end)
         end
 
         renderConsoleEntries = function()
@@ -11806,7 +12174,10 @@ local function createWindowImpl(title, windowImage, theme)
             end
 
             local entries = getConsoleEntries()
+            refreshClearButton()
             consoleCountLabel.Text = ("%d entr%s"):format(#entries, #entries == 1 and "y" or "ies")
+
+            sinkConsoleInput()
 
             if #entries == 0 then
                 create("TextLabel", {
@@ -11827,7 +12198,44 @@ local function createWindowImpl(title, windowImage, theme)
             for index, entry in ipairs(entries) do
                 entryRow(entry, index)
             end
+
+            sinkConsoleInput()
         end
+
+        refreshClearButton()
+
+        registerDynamicRefresher(function()
+            if destroyed or not consolePanel or not consolePanel.Parent then
+                return true
+            end
+
+            local topColor = Theme.MainBackground
+            local accentColor = Theme.Blue
+
+            if typeof(consoleTitleLabel) == "table" then
+                consoleTitleLabel.TextColor3 = textColorFor(topColor)
+            end
+
+            if typeof(consoleCountLabel) == "table" then
+                consoleCountLabel.TextColor3 = textColorFor(topColor)
+            end
+
+            if typeof(copyAllButton) == "table" then
+                copyAllButton.TextColor3 = textColorFor(accentColor)
+            end
+
+            if typeof(clearButton) == "table" then
+                if clearButtonEnabled then
+                    clearButton.BackgroundColor3 = accentColor
+                    clearButton.TextColor3 = textColorFor(accentColor)
+                else
+                    clearButton.BackgroundColor3 = Theme.PanelLight
+                    clearButton.TextColor3 = Theme.MutedText
+                end
+            end
+
+            return true
+        end)
 
         consoleListeners[#consoleListeners + 1] = function()
             if consolePanel and consolePanel.Visible and renderConsoleEntries then
@@ -11837,11 +12245,17 @@ local function createWindowImpl(title, windowImage, theme)
 
         CloseButton.MouseButton1Click:Connect(function()
             consoleDrag.dragging = false
+            closeExpand()
             Window:SeparateConsoleMenu(false)
         end)
 
         clearButton.MouseButton1Click:Connect(function()
+            if not clearButtonEnabled then
+                return
+            end
+
             clearConsoleBuffer()
+            closeExpand()
             renderConsoleEntries()
         end)
 
@@ -11924,7 +12338,7 @@ local function createWindowImpl(title, windowImage, theme)
             announcementDuration = 0,
         }
 
-        logConsoleEntry("Info", messageText ~= "" and messageText or resolvedTitle, "announcement")
+        logConsoleEntry("Info", messageText ~= "" and messageText or resolvedTitle, "announcement", accent)
 
         toastOrder = toastOrder + 1
 
@@ -11942,6 +12356,7 @@ local function createWindowImpl(title, windowImage, theme)
 
         addCorner(toast, 12)
         local toastStroke = addStroke(toast, accent, 2, 0.05)
+
 
         local iconCircle = create("Frame", {
             Name = "IconCircle",
@@ -11973,7 +12388,7 @@ local function createWindowImpl(title, windowImage, theme)
 
         local iconCircleStroke = addStroke(iconCircle, accent, 1, 0.25)
 
-        create("TextLabel", {
+        local toastTitleLabel = create("TextLabel", {
             Name = "Title",
             Parent = toast,
             BackgroundTransparency = 1,
@@ -11981,7 +12396,7 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(1, -110, 0, 19),
             Font = Enum.Font.GothamBold,
             Text = resolvedTitle,
-            TextColor3 = Theme.Text,
+            TextColor3 = textColorFor(Theme.Card),
             TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
@@ -11996,7 +12411,7 @@ local function createWindowImpl(title, windowImage, theme)
             Size = UDim2.new(1, -112, 0, 32),
             Font = Enum.Font.Gotham,
             Text = messageText,
-            TextColor3 = Theme.SecondaryText,
+            TextColor3 = textColorFor(Theme.Card),
             TextSize = 12,
             TextWrapped = true,
             TextXAlignment = Enum.TextXAlignment.Left,
@@ -12016,6 +12431,17 @@ local function createWindowImpl(title, windowImage, theme)
         })
 
         addCorner(fill, 2)
+
+        registerDynamicRefresher(function()
+            if toast.Parent == nil then
+                return false
+            end
+
+            local toastTextColor = textColorFor(Theme.Card)
+            toastTitleLabel.TextColor3 = toastTextColor
+            messageLabel.TextColor3 = toastTextColor
+            return true
+        end)
 
         local close = create("TextButton", {
             Name = "Dismiss",
@@ -12322,6 +12748,14 @@ local function createWindowImpl(title, windowImage, theme)
     local function replaceColorInGui(oldColor, newColor)
         for _, object in ipairs(ScreenGui:GetDescendants()) do
             pcall(function()
+                local okMark, marked = pcall(function()
+                    return object:GetAttribute("MoonSemanticColor")
+                end)
+
+                if okMark and marked == true then
+                    return
+                end
+
                 if object:IsA("GuiObject") then
                     if object.BackgroundColor3 == oldColor then
                         object.BackgroundColor3 = newColor
@@ -12962,12 +13396,32 @@ local function createWindowImpl(title, windowImage, theme)
         }
 
         if themeTable.MainBackground ~= nil then
-            mainBackgroundSwap(themeTable.MainBackground)
+            local ok, err = pcall(mainBackgroundSwap, themeTable.MainBackground)
+
+            if not ok then
+                libWarn("[MoonLib] theme key 'MainBackground' failed - " .. tostring(err))
+            end
+        end
+
+        -- Accent lands FIRST and whole: whatever else of the theme
+        -- applies, the accent never ends up half-patched.
+        if themeTable.BaseColor ~= nil then
+            local ok, err = pcall(function()
+                self:SetMainColor(themeTable.BaseColor)
+            end)
+
+            if not ok then
+                libWarn("[MoonLib] theme key 'BaseColor' failed - " .. tostring(err))
+            end
         end
 
         for key, themeKey in pairs(colorMap) do
             if themeTable[key] ~= nil then
-                swapColor(themeKey, themeTable[key])
+                local ok, err = pcall(swapColor, themeKey, themeTable[key])
+
+                if not ok then
+                    libWarn("[MoonLib] theme key '" .. tostring(themeKey) .. "' failed - " .. tostring(err))
+                end
             end
         end
 
@@ -13038,11 +13492,6 @@ local function createWindowImpl(title, windowImage, theme)
             else
                 libWarn("[MoonLib] OuterColorAnimation expects false or { ColorSequence=, AnimationType=, Speed=?, Thickness=? }")
             end
-        end
-
-        -- Accent
-        if themeTable.BaseColor ~= nil then
-            self:SetMainColor(themeTable.BaseColor)
         end
 
         -- Background (value/image/config)
@@ -13145,6 +13594,17 @@ local function createWindowImpl(title, windowImage, theme)
     -- Load a theme registered with MoonLib:RegisterTheme / Window:ThemeSave.
     function Window:ThemeLoad(name)
         local theme = RegisteredThemes[tostring(name)]
+
+        if not theme then
+            local wanted = tostring(name):lower()
+
+            for registered, registeredTheme in pairs(RegisteredThemes) do
+                if registered:lower() == wanted then
+                    theme = registeredTheme
+                    break
+                end
+            end
+        end
 
         if not theme then
             libWarn("[MoonLib] No theme registered under '" .. tostring(name) .. "'")
@@ -13372,7 +13832,7 @@ function MoonLib:CreateWindow(title, windowImage, theme)
 
     local reason = tostring(windowOrError)
     libWarn("[MoonLib] Window failed to load: " .. reason)
-    logConsoleEntry("Error", reason, "CreateWindow")
+    logConsoleEntry("Error", reason, "CreateWindow", stateColor("Error", nil))
 
     pcall(buildFallbackWindow, reason)
 
