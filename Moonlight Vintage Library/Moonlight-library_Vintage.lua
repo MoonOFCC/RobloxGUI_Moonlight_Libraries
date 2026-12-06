@@ -446,20 +446,6 @@
             GetOuterColorAnimationSpeed() returns the configured rate
             (default 1).
 
-        Tab:CreateDangerButton(text, callback, order?)
-            Two-step destructive button: first click ARMS it (turns
-            red, "click again to confirm"); second click within 3s
-            fires. Timeout or a successful fire unarms it.
-
-        Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?)
-            Labeled async status row with an animated bar.
-            -> :SetValue(0-1) :SetSubtitle(s) :GetValue()
-               :SetIndeterminate(bool)  -- shimmer for unbounded tasks
-               :Done(finalText?)        -- full bar, success green
-               :Destroy()               -- remove the row immediately
-               lifetime = seconds until the row removes itself
-                         (0/nil = stays until Done or :Destroy())
-
         Window:SetWindowScale(number 0.5-2)  Window:GetWindowScale()
             Zooms the whole window (pivots at its center).
 
@@ -522,6 +508,9 @@
         Tab:CreateStatCard(title, value, accentColor?, order?, options?)
         Tab:CreateButton(text, callback, customColor?, order?, options?)
         Tab:CreateDangerButton(text, callback, order?, options?)
+            Two-step destructive button: first click ARMS it (turns
+            red, "click again to confirm"); second click within 3s
+            fires. Timeout or a successful fire unarms it.
         Tab:CreateToggle(text, default, callback, order?, customColor?, options?)
         Tab:CreateSlider(text, defaultState, callback, defaultValue,
             minimum, maximum, order?, customColor?, options?)
@@ -613,6 +602,13 @@
             options?)
         Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?,
             options?)
+            Labeled async status row with an animated bar.
+            -> :SetValue(0-1) :SetSubtitle(s) :GetValue()
+               :SetIndeterminate(bool)  -- shimmer for unbounded tasks
+               :Done(finalText?)        -- full bar, success green
+               :Destroy()               -- remove the row immediately
+               lifetime = seconds until the row removes itself
+                         (0/nil = stays until Done or :Destroy())
 
         EVERY element accepts a trailing `options` table:
             { ClickSound = "rbxassetid://123",
