@@ -137,6 +137,7 @@
             page scrollbar and anything tagged to the accent.
 
         Window:SetFont(fontOrConfig)   Window:GetFont()
+            Applies to existing text and to elements created afterward.
         Window:SetCornerRadius(number) Window:GetCornerRadius()
 
         Theme registry
@@ -1266,6 +1267,9 @@ end
 local creationCounter = 0
 local creationOrder = setmetatable({}, { __mode = "k" })
 local pendingReveals = setmetatable({}, { __mode = "k" })
+-- Font overrides are per window. An absent entry preserves the original
+-- fonts (including special-purpose Code labels) until SetFont is used.
+local themeFontsByRoot = setmetatable({}, { __mode = "k" })
 
 local function creationSeq(object)
     return creationOrder[object] or 0
@@ -1302,16 +1306,28 @@ local function create(className, properties)
         end
     end
 
-    if parent ~= nil then
-        object.Parent = parent
+    -- Remember the ORIGINAL weight, then inherit a font explicitly set
+    -- on this window. This runs before parenting, so later-created controls,
+    -- popups and tooltips paint with the correct font on their first frame.
+    if properties and typeof(properties.Font) == "EnumItem" then
+        local bold = isBoldFont(properties.Font)
+        pcall(function()
+            object:SetAttribute("FontBold", bold)
+        end)
+
+        local ancestor = parent
+        while ancestor do
+            local fontConfig = themeFontsByRoot[ancestor]
+            if fontConfig then
+                object.Font = bold and fontConfig.Bold or fontConfig.Regular
+                break
+            end
+            ancestor = ancestor.Parent
+        end
     end
 
-    -- Remember weight so Window:SetFont can re-map every text object,
-    -- even ones created after the theme is applied.
-    if properties and typeof(properties.Font) == "EnumItem" then
-        pcall(function()
-            object:SetAttribute("FontBold", isBoldFont(properties.Font))
-        end)
+    if parent ~= nil then
+        object.Parent = parent
     end
 
     creationCounter = creationCounter + 1
@@ -13340,6 +13356,7 @@ local function createWindowImpl(title, windowImage, theme)
 
         currentRegularFont = resolved.Regular
         currentBoldFont = resolved.Bold
+        themeFontsByRoot[ScreenGui] = resolved
         applyFont()
 
         return true
