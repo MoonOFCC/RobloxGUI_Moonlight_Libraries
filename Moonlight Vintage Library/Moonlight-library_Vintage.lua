@@ -57,6 +57,7 @@
                     BaseColor           Color3   accent (BlueLight/BlueDark derived)
                     BadgeColor          Color3   sidebar badge fill (defaults to the accent)
                     BadgeTextColor      Color3   badge number/pill text
+                    PresenceColor       Color3   user presence dot/ring color
 
                 Tabs (sidebar buttons)
                     TabsStrokeColor         Color3   stroke color of tab buttons
@@ -747,7 +748,7 @@ local helpEntries = {
         "MoonLib:CreateWindow(title, logoImage?, theme?)",
         "Window:SetTheme(theme) -- applies ONLY the keys you provide",
         "Keys: MainBackground Sidebar Panel PanelLight Card CardHover Input",
-        "      TabActiveColor BaseColor Border BrightBorder Divider",
+        "      TabActiveColor BaseColor PresenceColor Border BrightBorder Divider",
         "      Secondary ElementStroke",
         "      Text SecondaryText MutedText DarkText",
         "      TabsStrokeColor TabStrokeThickness TabStrokeTransparency",
@@ -3474,7 +3475,14 @@ local function createWindowImpl(title, windowImage, theme)
     })
 
     addCorner(StatusDot, 20)
-    addStroke(StatusDot, Theme.MainBackground, 2, 0)
+    local presenceStroke = addStroke(StatusDot, Theme.MainBackground, 2, 0)
+    -- The presence color is independent of theme accent/surface colors,
+    -- even when their RGB values happen to match. Its outline is managed
+    -- explicitly by applyPresence as the style or background changes.
+    markSemanticColor(StatusDot)
+    untagObjectColors(StatusDot)
+    markSemanticColor(presenceStroke)
+    untagObjectColors(presenceStroke)
 
     local UserNameLabel = create("TextLabel", {
         Name = "UserName",
@@ -13156,6 +13164,7 @@ local function createWindowImpl(title, windowImage, theme)
                 value:Lerp(Color3.new(1, 1, 1), 0.10),
                 value:Lerp(Color3.new(0, 0, 0), 0.55)
             )
+            applyPresence()
         end
 
         return ok
@@ -13164,7 +13173,7 @@ local function createWindowImpl(title, windowImage, theme)
     local themeableKeys = {
         MainBackground = true, Sidebar = true, Panel = true, PanelLight = true,
         Card = true, CardHover = true, Input = true,
-        TabActiveColor = true, BaseColor = true,
+        TabActiveColor = true, BaseColor = true, PresenceColor = true,
         TabTransition = true, OuterColorAnimation = true,
         Border = true, BrightBorder = true, Divider = true,
         Secondary = true, ElementStroke = true,
@@ -13471,6 +13480,10 @@ local function createWindowImpl(title, windowImage, theme)
             self:SetTabActiveColor(themeTable.TabActiveColor)
         end
 
+        if themeTable.PresenceColor ~= nil then
+            self:SetPresenceColor(themeTable.PresenceColor)
+        end
+
         -- Tab transition (snapshot-carried animation key)
         if themeTable.TabTransition ~= nil then
             if type(themeTable.TabTransition) == "string" then
@@ -13564,6 +13577,7 @@ local function createWindowImpl(title, windowImage, theme)
                 Thickness = outerAnimation.BaseThickness,
             } or false,
             BaseColor = Theme.Blue,
+            PresenceColor = presenceColor,
             BadgeColor = Theme.BadgeColor,
             BadgeTextColor = Theme.BadgeTextColor,
             Border = Theme.Border,
