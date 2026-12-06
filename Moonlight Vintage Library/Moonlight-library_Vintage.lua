@@ -5200,6 +5200,10 @@ local function createWindowImpl(title, windowImage, theme)
     end
 
     local function setTabVisual(button, active)
+        -- A hover tween may still be running when the tab is selected (or
+        -- deselected). Stop it before painting the new state, otherwise a
+        -- later tween frame can overwrite the active color/transparency.
+        cancelTweens(button, { BackgroundColor3 = true, BackgroundTransparency = true })
         button.BackgroundColor3 = active and tabActiveColor or Theme.Sidebar
         button.BackgroundTransparency = active and 0 or 1
 
