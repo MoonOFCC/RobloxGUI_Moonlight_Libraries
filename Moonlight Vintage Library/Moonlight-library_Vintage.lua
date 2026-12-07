@@ -6525,12 +6525,22 @@ local function createWindowImpl(title, windowImage, theme)
             addCorner(Card, 10)
             addStroke(Card, Theme.ElementStroke, 1, 0.35)
 
+            local CardAccentCanvas = create("CanvasGroup", {
+                Name = "AccentCanvas",
+                Parent = Card,
+                Size = UDim2.new(1, 0, 1, 0),
+                BackgroundTransparency = 1,
+                ClipsDescendants = true
+            })
+
+            addCorner(CardAccentCanvas, 10)
+
             -- Flush full-height bar along the card's far-left edge. It
             -- deliberately overflows into the rounded corner region; the
             -- card's ClipsDescendants clips whatever sticks out.
             create("Frame", {
                 Name = "Accent",
-                Parent = Card,
+                Parent = CardAccentCanvas,
                 BackgroundColor3 = accent,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 0, 0, 0),
