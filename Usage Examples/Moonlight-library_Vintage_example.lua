@@ -40,7 +40,7 @@
         local MoonLib = require(script.Parent.MoonLib)
 ]]
 
-local MoonLib = loadstring(game:HttpGet("YOUR_RAW_URL"))()
+local MoonLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/MoonOFCC/RobloxGUI_Moonlight_Libraries/refs/heads/main/Moonlight%20Vintage%20Library/Moonlight-library_Vintage.lua"))()
 -- local MoonLib = require(script.Parent.MoonLib) -- Studio alternative
 
 -- Constructor theme: ONLY the keys you provide are applied.
