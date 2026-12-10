@@ -11,7 +11,7 @@
     async progress rows with lifetimes and cross-tab placement
     (Window:GetTab), the tab transition family
     (Fade, Drop-In, Pop, Focus, Ripple) and the
-    announcement history.
+    announcement history, and edge-attached toolbars.
 
     2.34: element handles (SetText/SetEnabled/SetVisible/:Destroy on
     every element), focus mode (Window:PauseAnnouncements — non-Error
@@ -903,5 +903,97 @@ Logs:CreateButton("Simulate a job on THIS tab", function()
         job:Done("Done - nothing to log, but look at that bar.")
     end)
 end, nil, 2)
+
+-- =====================================================
+--  TOOLBAR TAB — choose a type, then create the example
+-- =====================================================
+local ToolbarDemo = Window:CreateTab("Toolbar", nil, 7)
+ToolbarDemo:SetSubtitle("Create, collapse and close an edge-attached toolbar")
+
+ToolbarDemo:CreateInfoCard(
+    "Toolbar demo",
+    "Choose a layout, then create it. Hover buttons for descriptions.",
+    nil, 1
+)
+
+-- The dropdown chooses what the Create button will build. Changing the
+-- dropdown does not replace a toolbar until Create is pressed again.
+local toolbarLayouts = {
+    ["Vertical - Right"] = { Type = "Vertical", Side = "Right" },
+    ["Vertical - Left"] = { Type = "Vertical", Side = "Left" },
+    ["Horizontal - Bottom"] = { Type = "Horizontal", Side = "Bottom" },
+    ["Horizontal - Top"] = { Type = "Horizontal", Side = "Top" },
+}
+local selectedToolbarLayout = "Vertical - Right"
+local demoToolbar = nil
+
+local toolbarDropdown = ToolbarDemo:CreateDropdown("Toolbar type", {
+    "Vertical - Right",
+    "Vertical - Left",
+    "Horizontal - Bottom",
+    "Horizontal - Top",
+}, function(value)
+    if toolbarLayouts[value] then
+        selectedToolbarLayout = value
+    end
+end, 2)
+toolbarDropdown:SetValue(selectedToolbarLayout, false)
+
+ToolbarDemo:CreateButton("Create selected toolbar", function()
+    -- Replacing by name also works after the toolbar's X has destroyed it.
+    Window:RemoveToolbar("Example toolbar")
+    local layout = toolbarLayouts[selectedToolbarLayout]
+    demoToolbar = Window:CreateNewToolbar("Example toolbar", layout.Type, 300, {
+        Side = layout.Side,
+        -- CustomColorCode = Color3.fromRGB(22, 20, 32), -- optional
+    })
+    if not demoToolbar then
+        Window:AnnounceError("Could not create the example toolbar.", "Toolbar", 4)
+        return
+    end
+
+    -- The buttons default to the first letter of their names. Set
+    -- options.Icon to a Roblox image ID, or use button:SetIcon(-1)
+    -- to remove the icon. Extra buttons scroll if they don't fit.
+    demoToolbar:CreateButton("Home", "Open the Home tab", function()
+        Window:SelectTab("Home")
+    end, Color3.fromRGB(65, 50, 135), 1)
+    demoToolbar:CreateButton("Controls", "Open the Controls tab", function()
+        Window:SelectTab("Controls")
+    end, Color3.fromRGB(40, 70, 145), 2)
+    demoToolbar:CreateButton("Logs", "Open the Logs tab", function()
+        Window:SelectTab("Logs")
+    end, Color3.fromRGB(125, 55, 30), 3)
+    demoToolbar:CreateButton("Notice", "Show an announcement", function()
+        Window:AnnounceInfo("This button was pressed from the toolbar.", "Toolbar", 4)
+    end, Color3.fromRGB(130, 30, 45), 4)
+    demoToolbar:CreateButton("Console", "Open the console", function()
+        Window:SeparateConsoleMenu(true)
+    end, Color3.fromRGB(115, 35, 80), 5)
+    demoToolbar:CreateButton("Themes", "Open the Themes tab", function()
+        Window:SelectTab("Themes")
+    end, Color3.fromRGB(35, 75, 110), 6)
+end, nil, 3)
+
+ToolbarDemo:CreateButton("Hide example toolbar", function()
+    if demoToolbar then
+        demoToolbar:SetShownState(false)
+    end
+end, nil, 4)
+
+ToolbarDemo:CreateButton("Show example toolbar", function()
+    if not demoToolbar or not demoToolbar:SetShownState(true) then
+        Window:AnnounceWarn("Create the toolbar first; its X destroys it.", "Toolbar", 4)
+    end
+end, nil, 5)
+
+ToolbarDemo:CreateButton("Remove example toolbar", function()
+    Window:RemoveToolbar("Example toolbar")
+    demoToolbar = nil
+end, nil, 6)
+
+-- Toolbar controls: minus collapses to Close and Uncollapse; X destroys.
+-- Other available methods: toolbar:SetLength(400), :SetCollapsed(true),
+-- button:SetName("New name"), :SetDescription("..."), and :SetIcon(image).
 
 print("[MoonLib demo] Loaded. RightShift toggles the UI.")
