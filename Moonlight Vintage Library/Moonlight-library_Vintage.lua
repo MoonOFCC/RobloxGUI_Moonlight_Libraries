@@ -2649,13 +2649,30 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         local collapseButton = create("TextButton", {
             Name = "Collapse", Parent = root, Size = UDim2.new(0, controlSize, 0, controlSize),
             BackgroundColor3 = Theme.Blue, BorderSizePixel = 0, AutoButtonColor = false,
-            Font = Enum.Font.GothamBold, Text = "−", TextSize = 18, ZIndex = 202,
+            Font = Enum.Font.GothamBold, Text = "", TextSize = 18, ZIndex = 202,
         })
         local closeButton = create("TextButton", {
             Name = "Close", Parent = root, Size = UDim2.new(0, controlSize, 0, controlSize),
             BackgroundColor3 = Theme.Blue, BorderSizePixel = 0, AutoButtonColor = false,
-            Font = Enum.Font.GothamBold, Text = "×", TextSize = 18, ZIndex = 202,
+            Font = Enum.Font.GothamBold, Text = "", TextSize = 18, ZIndex = 202,
         })
+        -- Keep the hitboxes and colored backgrounds in place. A centered
+        -- label shifted one pixel left compensates for the glyphs' visual
+        -- right bias without moving the buttons or their click targets.
+        local function controlGlyph(parent, text)
+            local glyph = create("TextLabel", {
+                Name = "Glyph", Parent = parent,
+                BackgroundTransparency = 1, Active = false,
+                Position = UDim2.new(0, -1, 0, 0), Size = UDim2.new(1, 0, 1, 0),
+                Font = Enum.Font.GothamBold, Text = text, TextSize = 18,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 203,
+            })
+            protectColor(glyph)
+            return glyph
+        end
+        local collapseGlyph = controlGlyph(collapseButton, "−")
+        local closeGlyph = controlGlyph(closeButton, "×")
         addCorner(collapseButton, 8)
         addCorner(closeButton, 8)
         protectColor(collapseButton)
@@ -2731,7 +2748,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 root.Size = targetSize
             end
             list.Visible = not collapsed
-            collapseButton.Text = collapsed and "+" or "−"
+            collapseGlyph.Text = collapsed and "+" or "−"
             if collapsed or not shown then tip.Visible = false end
             if updateCanvas then updateCanvas() end
         end
@@ -2761,6 +2778,8 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 control.BackgroundColor3 = Theme.Blue
                 control.TextColor3 = textColorFor(Theme.Blue)
             end
+            collapseGlyph.TextColor3 = textColorFor(Theme.Blue)
+            closeGlyph.TextColor3 = textColorFor(Theme.Blue)
             for _, item in ipairs(entries) do
                 if item._alive then item:_paint() end
             end
