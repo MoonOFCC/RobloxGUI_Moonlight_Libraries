@@ -358,10 +358,10 @@
             or nil to go back to the plain dot.
 
         Window:CreateNewToolbar(name, toolbarType?, length?, visualOptions?) -> Toolbar
-            Edge-attached bar: Vertical (default) uses Left/Right (default
-            Right); Horizontal uses Top/Bottom (default Bottom). Length is
-            the long-axis size in pixels (default 300, minimum 120), clamped
-            to the window's available size. Extra buttons scroll. visualOptions:
+            Screen-edge bar, separate from the main window. Vertical (default)
+            uses Left/Right (default Right); Horizontal uses Top/Bottom (default
+            Bottom). Length is the long-axis size in pixels (default 300,
+            minimum 120), clamped to the screen. Extra buttons scroll. visualOptions:
             { Side = "Right", CustomColorCode = Color3 } -- color is optional;
             default background follows MainBackground. Close destroys the bar;
             Collapse keeps only Close and Uncollapse visible.
@@ -2562,12 +2562,13 @@ local function buildIcon(parent, icon, size, position, zIndex, glyphColor)
     return nil, nil
 end
 
--- Window-owned edge toolbars. The root is parented to MainFrame so it
--- moves/scales/hides with the window; its list scrolls along the long axis.
-local function installToolbarAPI(window, mainFrame, registerRefresh, connections)
+-- Window-owned toolbars are separate ScreenGui children: they stay at
+-- the screen edge even when the main window moves, scales or is hidden.
+local function installToolbarAPI(window, screenGui, registerRefresh, connections)
     local toolbars = {}
-    local thickness, buttonSize, spacing, margin = 52, 40, 4, 6
-    local controlSize, controlArea = 32, 76
+    local thickness, buttonSize, spacing = 52, 40, 4
+    local screenMargin, padding, scrollbarWidth = 16, 4, 3
+    local controlSize, controlArea = 20, 28
 
     local function protectColor(object)
         untagObjectColors(object)
@@ -2620,7 +2621,7 @@ local function installToolbarAPI(window, mainFrame, registerRefresh, connections
         local hovered = nil
         local resizeConnection = nil
         local root = create("Frame", {
-            Name = "Toolbar_" .. name, Parent = mainFrame,
+            Name = "Toolbar_" .. name, Parent = screenGui,
             BackgroundColor3 = customBackground or Theme.MainBackground,
             BorderSizePixel = 0, ClipsDescendants = false, Active = true, ZIndex = 200,
         })
@@ -2630,11 +2631,13 @@ local function installToolbarAPI(window, mainFrame, registerRefresh, connections
         protectColor(outline)
         local list = create("ScrollingFrame", {
             Name = "Buttons", Parent = root, BackgroundTransparency = 1,
-            BorderSizePixel = 0, ScrollBarThickness = 3, ClipsDescendants = true,
+            BorderSizePixel = 0, ScrollBarThickness = 0, ClipsDescendants = true,
+            VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+            HorizontalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
             ScrollingDirection = horizontal and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y,
             CanvasSize = UDim2.new(0, 0, 0, 0), ZIndex = 201,
         })
-        create("UIListLayout", {
+        local listLayout = create("UIListLayout", {
             Parent = list, FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
             SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, spacing),
             HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center,
@@ -2665,34 +2668,47 @@ local function installToolbarAPI(window, mainFrame, registerRefresh, connections
         local toolbar = { Frame = root, Name = name }
         toolbars[name] = toolbar
 
+        local updateCanvas
+        local effectiveLength = requestedLength
         local function layout()
             local usedLength = collapsed and controlArea or requestedLength
-            -- At oversized lengths retain access to controls inside the window.
-            local available = horizontal and mainFrame.AbsoluteSize.X or mainFrame.AbsoluteSize.Y
-            if available and available > controlArea + margin * 2 then
-                usedLength = math.min(usedLength, available - margin * 2)
+            local screenSize = screenGui.AbsoluteSize
+            local available = screenSize and (horizontal and screenSize.X or screenSize.Y)
+            if available and available > 0 then
+                usedLength = math.min(usedLength, math.max(0, available - screenMargin * 2))
             end
+            effectiveLength = usedLength
             if horizontal then
                 root.AnchorPoint = Vector2.new(0.5, side == "top" and 0 or 1)
-                root.Position = UDim2.new(0.5, 0, side == "top" and 0 or 1, side == "top" and margin or -margin)
+                root.Position = UDim2.new(0.5, 0, side == "top" and 0 or 1,
+                    side == "top" and screenMargin or -screenMargin)
                 root.Size = UDim2.new(0, usedLength, 0, thickness)
-                list.Position = UDim2.new(0, margin, 0.5, -buttonSize / 2)
-                list.Size = UDim2.new(1, -(controlArea + margin), 0, buttonSize)
-                collapseButton.Position = UDim2.new(1, -controlArea + 4, 0.5, -controlSize / 2)
-                closeButton.Position = UDim2.new(1, -controlSize - 4, 0.5, -controlSize / 2)
+                list.Position = UDim2.new(0, padding, 0, padding)
+                list.Size = UDim2.new(1, -(controlArea + padding * 2), 1, -padding * 2)
+                -- Both controls share one column. Close faces the screen edge.
+                local controlX = 1
+                local controlOffsetX = -controlSize - padding
+                collapseButton.Position = UDim2.new(controlX, controlOffsetX, 0,
+                    side == "top" and thickness - padding - controlSize or padding)
+                closeButton.Position = UDim2.new(controlX, controlOffsetX, 0,
+                    side == "top" and padding or thickness - padding - controlSize)
                 tip.Size = UDim2.new(1, 0, 0, 26)
                 tip.Position = side == "top" and UDim2.new(0, 0, 1, 4) or UDim2.new(0, 0, 0, -30)
             else
                 root.AnchorPoint = Vector2.new(side == "left" and 0 or 1, 0.5)
-                root.Position = UDim2.new(side == "left" and 0 or 1, side == "left" and margin or -margin, 0.5, 0)
+                root.Position = UDim2.new(side == "left" and 0 or 1,
+                    side == "left" and screenMargin or -screenMargin, 0.5, 0)
                 root.Size = UDim2.new(0, thickness, 0, usedLength)
-                list.Position = UDim2.new(0.5, -buttonSize / 2, 0, margin)
-                list.Size = UDim2.new(0, buttonSize, 1, -(controlArea + margin))
-                collapseButton.Position = UDim2.new(0.5, -controlSize / 2, 1, -controlArea + 4)
-                closeButton.Position = UDim2.new(0.5, -controlSize / 2, 1, -controlSize - 4)
+                list.Position = UDim2.new(0, padding, 0, padding)
+                list.Size = UDim2.new(1, -padding * 2, 1, -(controlArea + padding * 2))
+                -- Both controls share one row. Close faces the screen edge.
+                collapseButton.Position = UDim2.new(0,
+                    side == "left" and thickness - padding - controlSize or padding,
+                    1, -controlSize - padding)
+                closeButton.Position = UDim2.new(0,
+                    side == "left" and padding or thickness - padding - controlSize,
+                    1, -controlSize - padding)
                 tip.Size = UDim2.new(1, 0, 0, 26)
-                -- If an almost window-height bar leaves no room above it,
-                -- put the description just inside the window-facing side.
                 if available and available > 0 and (available - usedLength) / 2 < 30 then
                     tip.Position = side == "left" and UDim2.new(1, 4, 0, 0) or UDim2.new(-1, -4, 0, 0)
                 else
@@ -2702,14 +2718,25 @@ local function installToolbarAPI(window, mainFrame, registerRefresh, connections
             list.Visible = not collapsed
             collapseButton.Text = collapsed and "+" or "−"
             if collapsed or not shown then tip.Visible = false end
+            if updateCanvas then updateCanvas() end
         end
-        local function updateCanvas()
+        updateCanvas = function()
             local count = 0
             for _, item in ipairs(entries) do
                 if item._alive and item._visible then count = count + 1 end
             end
+            -- Reserve 40px slots even while buttons shrink. This avoids a
+            -- show/hide oscillation when the smaller buttons almost fit.
             local extent = math.max(0, count * (buttonSize + spacing) - spacing)
+            local viewport = math.max(0, effectiveLength - controlArea - padding * 2)
+            local scrollNeeded = extent > viewport
+            local displayedSize = scrollNeeded and (buttonSize - scrollbarWidth - 3) or buttonSize
+            list.ScrollBarThickness = scrollNeeded and scrollbarWidth or 0
+            listLayout.Padding = UDim.new(0, buttonSize + spacing - displayedSize)
             list.CanvasSize = horizontal and UDim2.new(0, extent, 0, 0) or UDim2.new(0, 0, 0, extent)
+            for _, item in ipairs(entries) do
+                if item._alive then item.Frame.Size = UDim2.new(0, displayedSize, 0, displayedSize) end
+            end
         end
         local function paint()
             if not alive then return false end
@@ -2916,7 +2943,7 @@ local function installToolbarAPI(window, mainFrame, registerRefresh, connections
         end
         collapseButton.MouseButton1Click:Connect(function() toolbar:SetCollapsed(not collapsed) end)
         closeButton.MouseButton1Click:Connect(function() toolbar:Destroy() end)
-        resizeConnection = mainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        resizeConnection = screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
             if alive then layout() end
         end)
         table.insert(connections, resizeConnection)
@@ -5794,7 +5821,7 @@ local function createWindowImpl(title, windowImage, theme)
     end
 
     -- Toolbar resize connections share the window's normal cleanup.
-    destroyToolbars = installToolbarAPI(Window, MainFrame, registerDynamicRefresher, connections)
+    destroyToolbars = installToolbarAPI(Window, ScreenGui, registerDynamicRefresher, connections)
 
     -- Every announcement this session is recorded here (for
     -- Window:GetAnnounceHistory()). Entries are writer-owned; readers
