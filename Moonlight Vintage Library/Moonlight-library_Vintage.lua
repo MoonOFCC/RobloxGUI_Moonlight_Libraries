@@ -361,7 +361,10 @@
             Screen-edge bar, separate from the main window. Vertical (default)
             uses Left/Right (default Right); Horizontal uses Top/Bottom (default
             Bottom). Length is the long-axis size in pixels (default 300,
-            minimum 120), clamped to the screen. Extra buttons scroll. visualOptions:
+            minimum 120), clamped to the screen. Extra buttons scroll. Collapse
+            fades buttons in reverse creation order before smoothly shrinking;
+            controls stay put and follow the accent. Default button fills follow
+            Card. visualOptions:
             { Side = "Right", CustomColorCode = Color3 } -- color is optional;
             default background follows MainBackground. Close destroys the bar;
             Collapse keeps only Close and Uncollapse visible.
@@ -2617,6 +2620,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
             return nil
         end
         local alive, collapsed, shown = true, false, true
+        local transitionGeneration = 0
         local entries = {}
         local hovered = nil
         local resizeConnection = nil
@@ -2644,12 +2648,12 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         })
         local collapseButton = create("TextButton", {
             Name = "Collapse", Parent = root, Size = UDim2.new(0, controlSize, 0, controlSize),
-            BackgroundColor3 = Theme.PanelLight, BorderSizePixel = 0, AutoButtonColor = false,
+            BackgroundColor3 = Theme.Blue, BorderSizePixel = 0, AutoButtonColor = false,
             Font = Enum.Font.GothamBold, Text = "−", TextSize = 18, ZIndex = 202,
         })
         local closeButton = create("TextButton", {
             Name = "Close", Parent = root, Size = UDim2.new(0, controlSize, 0, controlSize),
-            BackgroundColor3 = Theme.PanelLight, BorderSizePixel = 0, AutoButtonColor = false,
+            BackgroundColor3 = Theme.Blue, BorderSizePixel = 0, AutoButtonColor = false,
             Font = Enum.Font.GothamBold, Text = "×", TextSize = 18, ZIndex = 202,
         })
         addCorner(collapseButton, 8)
@@ -2670,19 +2674,22 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
 
         local updateCanvas
         local effectiveLength = requestedLength
-        local function layout()
-            local usedLength = collapsed and controlArea or requestedLength
+        local function layout(animated)
             local screenSize = screenGui.AbsoluteSize
             local available = screenSize and (horizontal and screenSize.X or screenSize.Y)
+            local expandedLength = requestedLength
             if available and available > 0 then
-                usedLength = math.min(usedLength, math.max(0, available - screenMargin * 2))
+                expandedLength = math.min(expandedLength, math.max(0, available - screenMargin * 2))
             end
+            local usedLength = collapsed and math.min(controlArea, expandedLength) or expandedLength
             effectiveLength = usedLength
+            local targetSize
             if horizontal then
-                root.AnchorPoint = Vector2.new(0.5, side == "top" and 0 or 1)
-                root.Position = UDim2.new(0.5, 0, side == "top" and 0 or 1,
+                -- Fix the right-hand control column while the length changes.
+                root.AnchorPoint = Vector2.new(1, side == "top" and 0 or 1)
+                root.Position = UDim2.new(0.5, expandedLength / 2, side == "top" and 0 or 1,
                     side == "top" and screenMargin or -screenMargin)
-                root.Size = UDim2.new(0, usedLength, 0, thickness)
+                targetSize = UDim2.new(0, usedLength, 0, thickness)
                 list.Position = UDim2.new(0, padding, 0, padding)
                 list.Size = UDim2.new(1, -(controlArea + padding * 2), 1, -padding * 2)
                 -- Both controls share one column. Close faces the screen edge.
@@ -2695,25 +2702,33 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 tip.Size = UDim2.new(1, 0, 0, 26)
                 tip.Position = side == "top" and UDim2.new(0, 0, 1, 4) or UDim2.new(0, 0, 0, -30)
             else
-                root.AnchorPoint = Vector2.new(side == "left" and 0 or 1, 0.5)
+                -- The toolbar is centered while expanded, but its TOP stays
+                -- fixed as it collapses so the control row never travels.
+                root.AnchorPoint = Vector2.new(side == "left" and 0 or 1, 0)
                 root.Position = UDim2.new(side == "left" and 0 or 1,
-                    side == "left" and screenMargin or -screenMargin, 0.5, 0)
-                root.Size = UDim2.new(0, thickness, 0, usedLength)
-                list.Position = UDim2.new(0, padding, 0, padding)
+                    side == "left" and screenMargin or -screenMargin, 0.5, -expandedLength / 2)
+                targetSize = UDim2.new(0, thickness, 0, usedLength)
+                list.Position = UDim2.new(0, padding, 0, controlArea + padding)
                 list.Size = UDim2.new(1, -padding * 2, 1, -(controlArea + padding * 2))
-                -- Both controls share one row. Close faces the screen edge.
+                -- Both controls share the top row; Close faces the screen edge.
                 collapseButton.Position = UDim2.new(0,
                     side == "left" and thickness - padding - controlSize or padding,
-                    1, -controlSize - padding)
+                    0, padding)
                 closeButton.Position = UDim2.new(0,
                     side == "left" and padding or thickness - padding - controlSize,
-                    1, -controlSize - padding)
+                    0, padding)
                 tip.Size = UDim2.new(1, 0, 0, 26)
-                if available and available > 0 and (available - usedLength) / 2 < 30 then
+                if available and available > 0 and (available - expandedLength) / 2 < 30 then
                     tip.Position = side == "left" and UDim2.new(1, 4, 0, 0) or UDim2.new(-1, -4, 0, 0)
                 else
                     tip.Position = UDim2.new(0, 0, 0, -30)
                 end
+            end
+            cancelTweens(root, { Size = true })
+            if animated then
+                makeTween(root, 0.18, { Size = targetSize })
+            else
+                root.Size = targetSize
             end
             list.Visible = not collapsed
             collapseButton.Text = collapsed and "+" or "−"
@@ -2743,8 +2758,8 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
             root.BackgroundColor3 = customBackground or Theme.MainBackground
             outline.Color = Theme.ElementStroke
             for _, control in ipairs({ collapseButton, closeButton }) do
-                control.BackgroundColor3 = Theme.PanelLight
-                control.TextColor3 = textColorFor(Theme.PanelLight)
+                control.BackgroundColor3 = Theme.Blue
+                control.TextColor3 = textColorFor(Theme.Blue)
             end
             for _, item in ipairs(entries) do
                 if item._alive then item:_paint() end
@@ -2767,8 +2782,19 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
             end
             hovered = nil
         end
+        -- Invalidate delayed steps and restore partial fades before any
+        -- new transition, resize, hide or destroy. This prevents old tweens
+        -- from resurrecting a bar after rapid repeated clicks.
+        local function settleTransition()
+            transitionGeneration = transitionGeneration + 1
+            cancelTweens(root, { Size = true })
+            for _, item in ipairs(entries) do
+                if item._alive then item:_restoreFade() end
+            end
+        end
         function toolbar:SetShownState(value)
             if not alive then return false end
+            settleTransition()
             shown = value == true
             root.Visible = shown
             if not shown then clearHover() end
@@ -2780,6 +2806,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         function toolbar:SetLength(value)
             value = tonumber(value)
             if not alive or not value or value ~= value or value < 120 or value == math.huge then return false end
+            settleTransition()
             requestedLength = value
             layout()
             return true
@@ -2787,14 +2814,57 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         function toolbar:GetLength() return requestedLength end
         function toolbar:SetCollapsed(value)
             if not alive then return false end
-            collapsed = value == true
+            value = value == true
+            if collapsed == value then return collapsed end
+            settleTransition()
+            collapsed = value
             clearHover()
-            layout()
+            local token = transitionGeneration
+            if not shown then
+                layout()
+                return collapsed
+            end
+            if collapsed then
+                -- Fade last-created to first-created, then shrink the shell.
+                -- Spread a bounded stagger across the visible live buttons.
+                local fading = {}
+                for index = #entries, 1, -1 do
+                    local item = entries[index]
+                    if item._alive and item._visible then table.insert(fading, item) end
+                end
+                local step = #fading > 1 and math.min(0.025, 0.12 / (#fading - 1)) or 0
+                for index, item in ipairs(fading) do
+                    task.delay((index - 1) * step, function()
+                        if alive and collapsed and transitionGeneration == token and item._alive then
+                            item:_fadeOut()
+                        end
+                    end)
+                end
+                task.delay(math.max(0, #fading - 1) * step + 0.09, function()
+                    if alive and collapsed and transitionGeneration == token then
+                        layout(true)
+                    end
+                end)
+            else
+                -- Grow first, then reveal fully restored buttons, including
+                -- any created while the toolbar was collapsed.
+                for _, item in ipairs(entries) do
+                    if item._alive then item.Frame.Visible = item._visible end
+                end
+                layout(true)
+                list.Visible = false
+                task.delay(0.18, function()
+                    if alive and not collapsed and shown and transitionGeneration == token then
+                        list.Visible = true
+                    end
+                end)
+            end
             return collapsed
         end
         function toolbar:IsCollapsed() return collapsed end
         function toolbar:Destroy()
             if not alive then return false end
+            settleTransition()
             alive = false
             hovered = nil
             for _, item in ipairs(entries) do item._alive = false end
@@ -2829,7 +2899,8 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 Name = "ToolbarButton_" .. buttonName, Parent = list,
                 Size = UDim2.new(0, buttonSize, 0, buttonSize),
                 BackgroundColor3 = customColor or Theme.Card, BorderSizePixel = 0,
-                Text = "", AutoButtonColor = false, LayoutOrder = tonumber(order) or (#entries + 1), ZIndex = 202,
+                Text = "", AutoButtonColor = false, LayoutOrder = tonumber(order) or (#entries + 1),
+                Visible = not collapsed, ZIndex = 202,
             })
             addCorner(frame, 9)
             protectColor(frame)
@@ -2843,17 +2914,44 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 local icon = item._icon
                 if icon == nil then icon = string.upper(string.sub(item._name, 1, 1)) end
                 iconObject = buildIcon(frame, icon, UDim2.new(0, 22, 0, 22), UDim2.new(0.5, -11, 0.5, -11), 203, Theme.Text)
-                if iconObject then protectColor(iconObject) end
+                if iconObject then
+                    protectColor(iconObject)
+                    if item._fading then
+                        if iconObject:IsA("ImageLabel") then iconObject.ImageTransparency = 1
+                        else iconObject.TextTransparency = 1 end
+                    end
+                end
             end
             function item:_paint()
                 local base = self._color or Theme.Card
                 frame.BackgroundColor3 = self._hover and self._enabled and hoverColorFor(base) or base
-                frame.BackgroundTransparency = self._enabled and 0 or 0.5
+                if not self._fading then frame.BackgroundTransparency = self._enabled and 0 or 0.5 end
                 if iconObject then
                     local tint = textColorFor(base)
                     if iconObject:IsA("ImageLabel") then iconObject.ImageColor3 = tint
                     else iconObject.TextColor3 = tint end
                 end
+            end
+            function item:_fadeOut()
+                self._fading = true
+                makeTween(frame, 0.09, { BackgroundTransparency = 1 })
+                if iconObject then
+                    if iconObject:IsA("ImageLabel") then
+                        makeTween(iconObject, 0.09, { ImageTransparency = 1 })
+                    else
+                        makeTween(iconObject, 0.09, { TextTransparency = 1 })
+                    end
+                end
+            end
+            function item:_restoreFade()
+                cancelTweens(frame, { BackgroundTransparency = true })
+                if iconObject then
+                    cancelTweens(iconObject, { ImageTransparency = true, TextTransparency = true })
+                    if iconObject:IsA("ImageLabel") then iconObject.ImageTransparency = 0
+                    else iconObject.TextTransparency = 0 end
+                end
+                self._fading = false
+                self:_paint()
             end
             function item:SetName(value)
                 if not self._alive or type(value) ~= "string" or value == "" then return false end
@@ -2902,7 +3000,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
             function item:SetVisible(value)
                 if not self._alive then return false end
                 self._visible = value == true
-                frame.Visible = self._visible
+                frame.Visible = self._visible and not collapsed
                 if not self._visible and hovered == self then hovered = nil; paint() end
                 updateCanvas()
                 return self._visible
@@ -2930,7 +3028,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 if options.UnhoverSound then playSound(options.UnhoverSound) end
             end)
             frame.MouseButton1Click:Connect(function()
-                if alive and item._alive and item._enabled then
+                if alive and not collapsed and item._alive and item._enabled then
                     if options.ClickSound then playSound(options.ClickSound) end
                     if callback then pcallCallback(callback) end
                 end
@@ -2944,7 +3042,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         collapseButton.MouseButton1Click:Connect(function() toolbar:SetCollapsed(not collapsed) end)
         closeButton.MouseButton1Click:Connect(function() toolbar:Destroy() end)
         resizeConnection = screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-            if alive then layout() end
+            if alive then settleTransition(); layout() end
         end)
         table.insert(connections, resizeConnection)
         layout()
