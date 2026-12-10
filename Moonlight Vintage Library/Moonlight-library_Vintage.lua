@@ -357,6 +357,29 @@
             default; pass an asset id/string to decorate the bubble,
             or nil to go back to the plain dot.
 
+        Window:CreateNewToolbar(name, toolbarType?, length?, visualOptions?) -> Toolbar
+            Edge-attached bar: Vertical (default) uses Left/Right (default
+            Right); Horizontal uses Top/Bottom (default Bottom). Length is
+            the long-axis size in pixels (default 300, minimum 120), clamped
+            to the window's available size. Extra buttons scroll. visualOptions:
+            { Side = "Right", CustomColorCode = Color3 } -- color is optional;
+            default background follows MainBackground. Close destroys the bar;
+            Collapse keeps only Close and Uncollapse visible.
+            toolbar:CreateButton(name, description, callback?, customColor?,
+                order?, options?) -> button
+                options = { Icon = imageOrGlyph | -1, ClickSound = id,
+                            HoverSound = id, UnhoverSound = id }
+                Icon omitted/nil = first letter; -1 = no icon. Hover shows
+                description in a contrast-aware strip next to the toolbar.
+            toolbar:SetShownState(bool) / SetVisibleState(bool) / IsVisible()
+            toolbar:SetLength(pixels) / GetLength()
+            toolbar:SetCollapsed(bool) / IsCollapsed() / Destroy()
+            Window:RemoveToolbar(nameOrToolbar) -- destroys a named/owned bar
+            button:SetName(name) / GetName() / SetDescription(text) / GetDescription()
+            button:SetIcon(imageOrNilOrMinusOne) / GetIcon() / SetColor(colorOrNil)
+            button:SetOrder(number) / SetEnabled(bool) / IsEnabled()
+            button:SetVisible(bool) / Destroy()
+
         Window:SetSize(UDim2)          Window:SetPosition(UDim2)
         Window:SetVisible(bool)        Window:IsVisible()
         Window:SetStateKeybind(Enum.KeyCode)
@@ -832,6 +855,12 @@ local helpEntries = {
         "Window:SetProfileName(n) GetProfileName Window:SetProfileRank(r, color?)",
         "Window:GetProfileRank SetProfileRankColor(c) SetProfileCardColor(c)",
         "Window:SetPresenceColor(c) GetPresenceColor SetPresenceStyle('Dot'|'Ring'|'Hidden')",
+        "Window:CreateNewToolbar(name, 'Vertical'|'Horizontal', length?, { Side=, CustomColorCode= }?)",
+        "   Vertical Left/Right (default Right); Horizontal Top/Bottom (default Bottom)",
+        "   :CreateButton(name, description, callback?, color?, order?, { Icon= }?)",
+        "   toolbar:SetShownState(bool) :SetLength(n) :SetCollapsed(bool) :Destroy()",
+        "   button:SetName(name) :SetDescription(text) :SetIcon(image|nil|-1) :Destroy()",
+        "   Window:RemoveToolbar(nameOrToolbar)",
         "Window:GetPresenceStyle Window:SetPresenceImage(assetOrNil)",
         "Window:SetDefaultSubtitle(text)",
         "Window:GetAnnounceHistory()   -- all announcements, copied",
@@ -2529,6 +2558,383 @@ local function buildIcon(parent, icon, size, position, zIndex, glyphColor)
     return nil, nil
 end
 
+-- Window-owned edge toolbars. The root is parented to MainFrame so it
+-- moves/scales/hides with the window; its list scrolls along the long axis.
+local function installToolbarAPI(window, mainFrame, registerRefresh, connections)
+    local toolbars = {}
+    local thickness, buttonSize, spacing, margin = 52, 40, 4, 6
+    local controlSize, controlArea = 32, 76
+
+    local function protectColor(object)
+        untagObjectColors(object)
+        markSemanticColor(object)
+    end
+
+    local function readableOn(color)
+        local brightness = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B
+        return brightness > 0.52 and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(255, 255, 255)
+    end
+
+    function window:CreateNewToolbar(name, toolbarType, length, visualOptions)
+        if type(name) ~= "string" or name == "" then
+            libWarn("[MoonLib] CreateNewToolbar expects a non-empty name")
+            return nil
+        end
+        if toolbars[name] then
+            libWarn("[MoonLib] Toolbar already exists: " .. name)
+            return nil
+        end
+        local orientation = string.lower(tostring(toolbarType or "Vertical"))
+        if orientation ~= "vertical" and orientation ~= "horizontal" then
+            libWarn("[MoonLib] Toolbar type must be Vertical or Horizontal")
+            return nil
+        end
+        local horizontal = orientation == "horizontal"
+        local requestedLength = length == nil and 300 or tonumber(length)
+        if not requestedLength or requestedLength ~= requestedLength or requestedLength < 120 or requestedLength == math.huge then
+            libWarn("[MoonLib] Toolbar length must be a finite number of at least 120 pixels")
+            return nil
+        end
+        if visualOptions ~= nil and type(visualOptions) ~= "table" then
+            libWarn("[MoonLib] Toolbar visual options must be a table")
+            return nil
+        end
+        local opts = visualOptions or {}
+        local side = string.lower(tostring(opts.Side or (horizontal and "Bottom" or "Right")))
+        if (horizontal and side ~= "top" and side ~= "bottom")
+            or (not horizontal and side ~= "left" and side ~= "right") then
+            libWarn("[MoonLib] Toolbar side must be Top/Bottom for Horizontal or Left/Right for Vertical")
+            return nil
+        end
+        local customBackground = opts.CustomColorCode or opts.BackgroundColor
+        if customBackground ~= nil and typeof(customBackground) ~= "Color3" then
+            libWarn("[MoonLib] Toolbar CustomColorCode must be a Color3")
+            return nil
+        end
+        local alive, collapsed, shown = true, false, true
+        local entries = {}
+        local hovered = nil
+        local resizeConnection = nil
+        local root = create("Frame", {
+            Name = "Toolbar_" .. name, Parent = mainFrame,
+            BackgroundColor3 = customBackground or Theme.MainBackground,
+            BorderSizePixel = 0, ClipsDescendants = false, Active = true, ZIndex = 200,
+        })
+        protectColor(root)
+        addCorner(root, 12)
+        local outline = addStroke(root, Theme.ElementStroke, 1, 0.2)
+        protectColor(outline)
+        local list = create("ScrollingFrame", {
+            Name = "Buttons", Parent = root, BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 3, ClipsDescendants = true,
+            ScrollingDirection = horizontal and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y,
+            CanvasSize = UDim2.new(0, 0, 0, 0), ZIndex = 201,
+        })
+        create("UIListLayout", {
+            Parent = list, FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
+            SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, spacing),
+            HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center,
+        })
+        local collapseButton = create("TextButton", {
+            Name = "Collapse", Parent = root, Size = UDim2.new(0, controlSize, 0, controlSize),
+            BackgroundColor3 = Theme.PanelLight, BorderSizePixel = 0, AutoButtonColor = false,
+            Font = Enum.Font.GothamBold, Text = "−", TextSize = 18, ZIndex = 202,
+        })
+        local closeButton = create("TextButton", {
+            Name = "Close", Parent = root, Size = UDim2.new(0, controlSize, 0, controlSize),
+            BackgroundColor3 = Theme.PanelLight, BorderSizePixel = 0, AutoButtonColor = false,
+            Font = Enum.Font.GothamBold, Text = "×", TextSize = 18, ZIndex = 202,
+        })
+        addCorner(collapseButton, 8)
+        addCorner(closeButton, 8)
+        protectColor(collapseButton)
+        protectColor(closeButton)
+        local tip = create("TextLabel", {
+            Name = "Description", Parent = root, BackgroundColor3 = Theme.Card,
+            BorderSizePixel = 0, Text = "", Font = Enum.Font.Gotham,
+            TextSize = 12, TextWrapped = true, TextTruncate = Enum.TextTruncate.AtEnd,
+            TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center,
+            Visible = false, ZIndex = 210,
+        })
+        addCorner(tip, 7)
+        protectColor(tip)
+        local toolbar = { Frame = root, Name = name }
+        toolbars[name] = toolbar
+
+        local function layout()
+            local usedLength = collapsed and controlArea or requestedLength
+            -- At oversized lengths retain access to controls inside the window.
+            local available = horizontal and mainFrame.AbsoluteSize.X or mainFrame.AbsoluteSize.Y
+            if available and available > controlArea + margin * 2 then
+                usedLength = math.min(usedLength, available - margin * 2)
+            end
+            if horizontal then
+                root.AnchorPoint = Vector2.new(0.5, side == "top" and 0 or 1)
+                root.Position = UDim2.new(0.5, 0, side == "top" and 0 or 1, side == "top" and margin or -margin)
+                root.Size = UDim2.new(0, usedLength, 0, thickness)
+                list.Position = UDim2.new(0, margin, 0.5, -buttonSize / 2)
+                list.Size = UDim2.new(1, -(controlArea + margin), 0, buttonSize)
+                collapseButton.Position = UDim2.new(1, -controlArea + 4, 0.5, -controlSize / 2)
+                closeButton.Position = UDim2.new(1, -controlSize - 4, 0.5, -controlSize / 2)
+                tip.Size = UDim2.new(1, 0, 0, 26)
+                tip.Position = side == "top" and UDim2.new(0, 0, 1, 4) or UDim2.new(0, 0, 0, -30)
+            else
+                root.AnchorPoint = Vector2.new(side == "left" and 0 or 1, 0.5)
+                root.Position = UDim2.new(side == "left" and 0 or 1, side == "left" and margin or -margin, 0.5, 0)
+                root.Size = UDim2.new(0, thickness, 0, usedLength)
+                list.Position = UDim2.new(0.5, -buttonSize / 2, 0, margin)
+                list.Size = UDim2.new(0, buttonSize, 1, -(controlArea + margin))
+                collapseButton.Position = UDim2.new(0.5, -controlSize / 2, 1, -controlArea + 4)
+                closeButton.Position = UDim2.new(0.5, -controlSize / 2, 1, -controlSize - 4)
+                tip.Size = UDim2.new(1, 0, 0, 26)
+                -- If an almost window-height bar leaves no room above it,
+                -- put the description just inside the window-facing side.
+                if available and available > 0 and (available - usedLength) / 2 < 30 then
+                    tip.Position = side == "left" and UDim2.new(1, 4, 0, 0) or UDim2.new(-1, -4, 0, 0)
+                else
+                    tip.Position = UDim2.new(0, 0, 0, -30)
+                end
+            end
+            list.Visible = not collapsed
+            collapseButton.Text = collapsed and "+" or "−"
+            if collapsed or not shown then tip.Visible = false end
+        end
+        local function updateCanvas()
+            local count = 0
+            for _, item in ipairs(entries) do
+                if item._alive and item._visible then count = count + 1 end
+            end
+            local extent = math.max(0, count * (buttonSize + spacing) - spacing)
+            list.CanvasSize = horizontal and UDim2.new(0, extent, 0, 0) or UDim2.new(0, 0, 0, extent)
+        end
+        local function paint()
+            if not alive then return false end
+            root.BackgroundColor3 = customBackground or Theme.MainBackground
+            outline.Color = Theme.ElementStroke
+            for _, control in ipairs({ collapseButton, closeButton }) do
+                control.BackgroundColor3 = Theme.PanelLight
+                control.TextColor3 = textColorFor(Theme.PanelLight)
+            end
+            for _, item in ipairs(entries) do
+                if item._alive then item:_paint() end
+            end
+            if hovered and hovered._alive and not collapsed and shown then
+                local color = hovered._color or Theme.Card
+                tip.BackgroundColor3 = color
+                tip.TextColor3 = readableOn(color)
+                tip.Text = hovered._description
+                tip.Visible = tip.Text ~= ""
+            else
+                tip.Visible = false
+            end
+            return true
+        end
+        local function clearHover()
+            if hovered and hovered._alive then
+                hovered._hover = false
+                hovered:_paint()
+            end
+            hovered = nil
+        end
+        function toolbar:SetShownState(value)
+            if not alive then return false end
+            shown = value == true
+            root.Visible = shown
+            if not shown then clearHover() end
+            layout()
+            return shown
+        end
+        toolbar.SetVisibleState = toolbar.SetShownState
+        function toolbar:IsVisible() return alive and shown end
+        function toolbar:SetLength(value)
+            value = tonumber(value)
+            if not alive or not value or value ~= value or value < 120 or value == math.huge then return false end
+            requestedLength = value
+            layout()
+            return true
+        end
+        function toolbar:GetLength() return requestedLength end
+        function toolbar:SetCollapsed(value)
+            if not alive then return false end
+            collapsed = value == true
+            clearHover()
+            layout()
+            return collapsed
+        end
+        function toolbar:IsCollapsed() return collapsed end
+        function toolbar:Destroy()
+            if not alive then return false end
+            alive = false
+            hovered = nil
+            for _, item in ipairs(entries) do item._alive = false end
+            toolbars[name] = nil
+            if resizeConnection then
+                resizeConnection:Disconnect()
+                for index, connection in ipairs(connections) do
+                    if connection == resizeConnection then table.remove(connections, index); break end
+                end
+                resizeConnection = nil
+            end
+            root:Destroy()
+            return true
+        end
+        function toolbar:CreateButton(buttonName, description, callback, customColor, order, options)
+            if not alive then return nil end
+            if type(buttonName) ~= "string" or buttonName == "" then
+                libWarn("[MoonLib] Toolbar button needs a non-empty name")
+                return nil
+            end
+            if callback ~= nil and type(callback) ~= "function" then
+                libWarn("[MoonLib] Toolbar button callback must be a function")
+                return nil
+            end
+            if customColor ~= nil and typeof(customColor) ~= "Color3" then
+                libWarn("[MoonLib] Toolbar button color must be a Color3")
+                return nil
+            end
+            if options ~= nil and type(options) ~= "table" then return nil end
+            options = options or {}
+            local frame = create("TextButton", {
+                Name = "ToolbarButton_" .. buttonName, Parent = list,
+                Size = UDim2.new(0, buttonSize, 0, buttonSize),
+                BackgroundColor3 = customColor or Theme.Card, BorderSizePixel = 0,
+                Text = "", AutoButtonColor = false, LayoutOrder = tonumber(order) or (#entries + 1), ZIndex = 202,
+            })
+            addCorner(frame, 9)
+            protectColor(frame)
+            local item = { Frame = frame, _alive = true, _visible = true,
+                _name = buttonName, _description = tostring(description or ""),
+                _color = customColor, _enabled = true, _hover = false, _icon = options.Icon }
+            local iconObject = nil
+            local function renderIcon()
+                if iconObject then iconObject:Destroy(); iconObject = nil end
+                if item._icon == -1 then return end
+                local icon = item._icon
+                if icon == nil then icon = string.upper(string.sub(item._name, 1, 1)) end
+                iconObject = buildIcon(frame, icon, UDim2.new(0, 22, 0, 22), UDim2.new(0.5, -11, 0.5, -11), 203, Theme.Text)
+                if iconObject then protectColor(iconObject) end
+            end
+            function item:_paint()
+                local base = self._color or Theme.Card
+                frame.BackgroundColor3 = self._hover and self._enabled and hoverColorFor(base) or base
+                frame.BackgroundTransparency = self._enabled and 0 or 0.5
+                if iconObject then
+                    local tint = textColorFor(base)
+                    if iconObject:IsA("ImageLabel") then iconObject.ImageColor3 = tint
+                    else iconObject.TextColor3 = tint end
+                end
+            end
+            function item:SetName(value)
+                if not self._alive or type(value) ~= "string" or value == "" then return false end
+                self._name = value
+                frame.Name = "ToolbarButton_" .. value
+                if self._icon == nil then renderIcon() end
+                self:_paint()
+                return true
+            end
+            function item:GetName() return self._name end
+            function item:SetDescription(value)
+                if not self._alive then return false end
+                self._description = tostring(value or "")
+                paint()
+                return true
+            end
+            function item:GetDescription() return self._description end
+            function item:SetIcon(value)
+                if not self._alive then return false end
+                if value ~= nil and type(value) ~= "string" and type(value) ~= "number" then return false end
+                self._icon = value
+                renderIcon()
+                self:_paint()
+                return true
+            end
+            function item:GetIcon() return self._icon end
+            function item:SetColor(value)
+                if not self._alive or (value ~= nil and typeof(value) ~= "Color3") then return false end
+                self._color = value
+                paint()
+                return true
+            end
+            function item:SetOrder(value)
+                value = tonumber(value)
+                if not self._alive or not value then return false end
+                frame.LayoutOrder = value
+                return true
+            end
+            function item:SetEnabled(value)
+                if not self._alive then return false end
+                self._enabled = value == true
+                self:_paint()
+                return self._enabled
+            end
+            function item:IsEnabled() return self._alive and self._enabled end
+            function item:SetVisible(value)
+                if not self._alive then return false end
+                self._visible = value == true
+                frame.Visible = self._visible
+                if not self._visible and hovered == self then hovered = nil; paint() end
+                updateCanvas()
+                return self._visible
+            end
+            function item:Destroy()
+                if not self._alive then return false end
+                self._alive = false
+                if hovered == self then hovered = nil; paint() end
+                frame:Destroy()
+                updateCanvas()
+                return true
+            end
+            frame.MouseEnter:Connect(function()
+                if not alive or not item._alive or collapsed then return end
+                item._hover = true
+                hovered = item
+                paint()
+                if options.HoverSound then playSound(options.HoverSound) end
+            end)
+            frame.MouseLeave:Connect(function()
+                if not alive or not item._alive then return end
+                item._hover = false
+                if hovered == item then hovered = nil end
+                paint()
+                if options.UnhoverSound then playSound(options.UnhoverSound) end
+            end)
+            frame.MouseButton1Click:Connect(function()
+                if alive and item._alive and item._enabled then
+                    if options.ClickSound then playSound(options.ClickSound) end
+                    if callback then pcallCallback(callback) end
+                end
+            end)
+            table.insert(entries, item)
+            renderIcon()
+            updateCanvas()
+            paint()
+            return item
+        end
+        collapseButton.MouseButton1Click:Connect(function() toolbar:SetCollapsed(not collapsed) end)
+        closeButton.MouseButton1Click:Connect(function() toolbar:Destroy() end)
+        resizeConnection = mainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            if alive then layout() end
+        end)
+        table.insert(connections, resizeConnection)
+        layout()
+        paint()
+        registerRefresh(paint)
+        return toolbar
+    end
+    function window:RemoveToolbar(nameOrToolbar)
+        local toolbar = type(nameOrToolbar) == "string" and toolbars[nameOrToolbar] or nameOrToolbar
+        if type(toolbar) ~= "table" or type(toolbar.Name) ~= "string" or toolbars[toolbar.Name] ~= toolbar then
+            return false
+        end
+        return toolbar:Destroy()
+    end
+    return function()
+        local owned = {}
+        for _, toolbar in pairs(toolbars) do table.insert(owned, toolbar) end
+        for _, toolbar in ipairs(owned) do toolbar:Destroy() end
+    end
+end
+
 -- Recursive copy for theme tables (Colors/enums/Vector2 pass through).
 local function deepCopy(value, seen)
     if type(value) ~= "table" then
@@ -3098,6 +3504,7 @@ local function createWindowImpl(title, windowImage, theme)
     local connections = {}
     local tabs = {}
     local tabStrokeRefs = {}   -- strokes of sidebar tab buttons (themeable)
+    local destroyToolbars = nil
 
     -- Effective theme state tracked for snapshots/themes.
     local tabStroke = {
@@ -3780,6 +4187,7 @@ local function createWindowImpl(title, windowImage, theme)
 
         stopBackgroundAnimation()
         stopOuterColorAnimation()
+        if destroyToolbars then destroyToolbars() end
         ScreenGui:Destroy()
     end)
 
@@ -5381,6 +5789,9 @@ local function createWindowImpl(title, windowImage, theme)
         end
     end
 
+    -- Toolbar resize connections share the window's normal cleanup.
+    destroyToolbars = installToolbarAPI(Window, MainFrame, registerDynamicRefresher, connections)
+
     -- Every announcement this session is recorded here (for
     -- Window:GetAnnounceHistory()). Entries are writer-owned; readers
     -- get copies.
@@ -6530,14 +6941,13 @@ local function createWindowImpl(title, windowImage, theme)
                 Parent = Card,
                 Size = UDim2.new(1, 0, 1, 0),
                 BackgroundTransparency = 1,
-                ClipsDescendants = true
+                ClipsDescendants = true,
             })
 
             addCorner(CardAccentCanvas, 10)
 
-            -- Flush full-height bar along the card's far-left edge. It
-            -- deliberately overflows into the rounded corner region; the
-            -- card's ClipsDescendants clips whatever sticks out.
+            -- The canvas clips the accent to the card's rounded outline,
+            -- while the title and description remain outside the group.
             create("Frame", {
                 Name = "Accent",
                 Parent = CardAccentCanvas,
@@ -12335,6 +12745,7 @@ local function createWindowImpl(title, windowImage, theme)
 
         stopBackgroundAnimation()
         stopOuterColorAnimation()
+        if destroyToolbars then destroyToolbars() end
         ScreenGui:Destroy()
     end
 
