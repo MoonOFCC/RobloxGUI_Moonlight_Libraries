@@ -691,7 +691,11 @@
 
         MoonLib:CopyToClipboard(text)   executor-safe, pcall-guarded
         MoonLib:GetClipboard()          read back (nil outside executors)
-            Resolve setclipboard/toclipboard/SetClipboard dynamically.
+            Resolves common clipboard aliases in the script environment,
+            _G and getgenv(), including setclipboard, toclipboard,
+            set_clipboard, SetClipboard, syn.write_clipboard and
+            Clipboard.set. setrbxclipboard is a last resort and may not
+            copy plain text to the system clipboard on every executor.
             CopyToClipboard returns false when no clipboard API exists
             (plain Roblox / Studio modules) instead of erroring, so it
             can be called unconditionally from anywhere, including
@@ -14390,34 +14394,84 @@ function MoonLib:Help(topic)
     return false
 end
 
--- Executor-safe clipboard helpers. CopyToClipboard returns false
--- when no clipboard API exists (plain Roblox, Studio module script),
--- so it can be called unconditionally without erroring.
-function MoonLib:CopyToClipboard(text)
-    local clipboardFn = lookupExecutorGlobal("setclipboard")
-        or lookupExecutorGlobal("toclipboard")
-        or lookupExecutorGlobal("SetClipboard")
-
-    if type(clipboardFn) ~= "function" then
-        return false
+-- Clipboard APIs can live in the script environment, _G, or getgenv();
+-- these are not necessarily the same table on executors such as Solara.
+-- Resolve at call time so late-installed APIs and module scripts work too.
+local function clipboardEnvironments()
+    local environments, seen = {}, {}
+    local function add(env)
+        if type(env) == "table" and not seen[env] then
+            seen[env] = true
+            table.insert(environments, env)
+        end
     end
+    add(_G)
+    -- getfenv is a normal Luau global, not necessarily a member of _G.
+    local ok, env = pcall(function() return getfenv(1) end)
+    if ok then add(env) end
+    ok, env = pcall(function() return getfenv(0) end)
+    if ok then add(env) end
 
-    return pcall(clipboardFn, tostring(text))
+    local function addExecutorEnvironment(getter)
+        if type(getter) == "function" then
+            local success, result = pcall(getter)
+            if success then add(result) end
+        end
+    end
+    local directOK, directGetter = pcall(function() return getgenv end)
+    if directOK then addExecutorEnvironment(directGetter) end
+    -- Include getgenv available in any discovered script/global table.
+    local count = #environments
+    for index = 1, count do
+        local success, getter = pcall(function() return environments[index].getgenv end)
+        if success then addExecutorEnvironment(getter) end
+    end
+    return environments
+end
+
+-- Common system-clipboard aliases first; setrbxclipboard is a last resort:
+-- some executors define it as a Roblox-only clipboard or a no-op.
+function MoonLib:CopyToClipboard(text)
+    local environments = clipboardEnvironments()
+    local attempted = {}
+    local value = tostring(text)
+    local function try(fn)
+        if type(fn) ~= "function" or attempted[fn] then return false end
+        attempted[fn] = true
+        local ok, result = pcall(fn, value)
+        -- Most executor setters return nil on success; explicit false is failure.
+        return ok and result ~= false
+    end
+    for _, name in ipairs({ "setclipboard", "toclipboard", "set_clipboard", "SetClipboard", "write_clipboard" }) do
+        for _, env in ipairs(environments) do
+            local ok, fn = pcall(function() return env[name] end)
+            if ok and try(fn) then return true end
+        end
+    end
+    for _, env in ipairs(environments) do
+        for _, path in ipairs({ { "syn", "write_clipboard" }, { "Clipboard", "set" } }) do
+            local ok, fn = pcall(function()
+                local container = env[path[1]]
+                return type(container) == "table" and container[path[2]] or nil
+            end)
+            if ok and try(fn) then return true end
+        end
+    end
+    for _, env in ipairs(environments) do
+        local ok, fn = pcall(function() return env.setrbxclipboard end)
+        if ok and try(fn) then return true end
+    end
+    return false
 end
 
 function MoonLib:GetClipboard()
-    local clipboardFn = lookupExecutorGlobal("getclipboard")
-
-    if type(clipboardFn) ~= "function" then
-        return nil
+    for _, env in ipairs(clipboardEnvironments()) do
+        local ok, clipboardFn = pcall(function() return env.getclipboard end)
+        if ok and type(clipboardFn) == "function" then
+            local success, value = pcall(clipboardFn)
+            if success and value ~= nil and value ~= false then return value end
+        end
     end
-
-    local ok, value = pcall(clipboardFn)
-
-    if ok then
-        return value
-    end
-
     return nil
 end
 
