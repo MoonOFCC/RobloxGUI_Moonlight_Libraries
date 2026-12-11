@@ -1,5 +1,5 @@
 --[[
-    MoonLib - Customizable Admin Interface
+    MoonLib - Vintage Interface
     -----------------------------------------------------------
     Executor-compatible UI library. Dark "Vantage"-style skin
     inspired by the reference admin dashboard (dark slate panels,
@@ -362,9 +362,10 @@
             uses Left/Right (default Right); Horizontal uses Top/Bottom (default
             Bottom). Length is the long-axis size in pixels (default 300,
             minimum 120), clamped to the screen. Extra buttons scroll. Collapse
-            fades buttons in reverse creation order before smoothly shrinking;
-            expansion grows first, then fades buttons in creation order.
-            Controls stay put and follow the accent. Default button fills follow
+            fades vertical buttons last-to-first before smoothly shrinking;
+            expansion grows first, then fades them in first-to-last. Horizontal
+            toolbars use the opposite order for each fade. Controls stay put
+            and follow the accent. Default button fills follow
             Card. visualOptions:
             { Side = "Right", CustomColorCode = Color3 } -- color is optional;
             default background follows MainBackground. Close destroys the bar;
@@ -2853,11 +2854,11 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 return collapsed
             end
             if collapsed then
-                -- Fade last-created to first-created, then shrink the shell.
-                -- Spread a bounded stagger across the visible live buttons.
+                -- Vertical fades last-created first; horizontal goes in
+                -- the opposite direction. Both finish before shrinking.
                 local fading = {}
-                for index = #entries, 1, -1 do
-                    local item = entries[index]
+                for index = 1, #entries do
+                    local item = entries[horizontal and index or (#entries - index + 1)]
                     if item._alive and item._visible then table.insert(fading, item) end
                 end
                 local step = #fading > 1 and math.min(0.025, 0.12 / (#fading - 1)) or 0
@@ -2875,7 +2876,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 end)
             else
                 -- Keep everything transparent while the shell grows, then
-                -- fade in first-created to last-created (the reverse of collapse).
+                -- fade in opposite to this orientation's collapse order.
                 expanding, revealStarted = true, false
                 for _, item in ipairs(entries) do
                     if item._alive then
@@ -2890,7 +2891,8 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                     revealStarted = true
                     list.Visible = true
                     local revealing = {}
-                    for _, item in ipairs(entries) do
+                    for index = 1, #entries do
+                        local item = entries[horizontal and (#entries - index + 1) or index]
                         if item._alive and item._visible and item._fading then table.insert(revealing, item) end
                     end
                     local step = #revealing > 1 and math.min(0.025, 0.12 / (#revealing - 1)) or 0
@@ -4491,6 +4493,7 @@ local function createWindowImpl(title, windowImage, theme)
     -- carries a bail() so an interrupted drop can be finished cleanly
     -- before starting another one.
     local dropSweeps = {}
+    local updateCanvas -- assigned below; Drop-In restores it after a sweep
 
     -- -------------------------------------------------
     -- Tab switch animation.
@@ -5055,6 +5058,7 @@ local function createWindowImpl(title, windowImage, theme)
                 end
 
                 dropSweeps[page] = nil
+                if updateCanvas then updateCanvas(page, layout) end
             end
 
             local function bailSweep()
@@ -5116,6 +5120,7 @@ local function createWindowImpl(title, windowImage, theme)
                 end
 
                 dropSweeps[page] = nil
+                if updateCanvas then updateCanvas(page, layout) end
             end
 
             sweep.bail = bailSweep
@@ -5824,26 +5829,54 @@ local function createWindowImpl(title, windowImage, theme)
     --  Tab plumbing
     -- =================================================
 
-    local function updateCanvas(page, layout)
+    updateCanvas = function(page, layout)
         task.defer(function()
-            if not (page and page.Parent) then
-                return
-            end
+            if not (page and page.Parent) or dropSweeps[page] then return end
 
-            -- Resolve the live layout instead of trusting a captured
-            -- reference (it can outlive the tab it laid out).
             if not layout or not layout.Parent then
                 layout = page:FindFirstChildOfClass("UIListLayout")
             end
 
-            if layout and layout.Parent then
-                page.CanvasSize = UDim2.new(
-                    0,
-                    0,
-                    0,
-                    layout.AbsoluteContentSize.Y + 15
-                )
+            if page.AutomaticCanvasSize == Enum.AutomaticSize.Y then
+                -- AutomaticCanvasSize expands from CanvasSize as a minimum.
+                -- Leaving yesterday's content height here stops the canvas
+                -- shrinking when a row is destroyed or hidden.
+                local canvas = page.CanvasSize
+                if canvas.X.Scale ~= 0 or canvas.X.Offset ~= 0
+                    or canvas.Y.Scale ~= 0 or canvas.Y.Offset ~= 0 then
+                    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+                end
+                return
             end
+
+            -- Drop-In can fall back to a manual canvas on clients that do
+            -- not publish layout bounds. Recalculate that canvas rather than
+            -- keeping its previous, never-shrinking transition pin.
+            local height = 0
+            if layout and layout.Parent then
+                height = tonumber(layout.AbsoluteContentSize and layout.AbsoluteContentSize.Y) or 0
+            end
+            if height > 0 then
+                height = height + 15
+            else
+                local padding = page:FindFirstChildOfClass("UIPadding")
+                local top = padding and tonumber(padding.PaddingTop.Offset) or 0
+                local bottom = padding and tonumber(padding.PaddingBottom.Offset) or 0
+                local gap = layout and tonumber(layout.Padding.Offset) or 0
+                local count = 0
+                height = top + bottom
+                for _, child in ipairs(page:GetChildren()) do
+                    if child:IsA("GuiObject") and child.Visible then
+                        local size = child.Size.Y
+                        local itemHeight = size.Scale == 0 and size.Offset
+                            or (child.AbsoluteSize and child.AbsoluteSize.Y) or 0
+                        height = height + math.max(0, itemHeight)
+                        count = count + 1
+                    end
+                end
+                height = height + math.max(0, count - 1) * gap
+            end
+            page.CanvasSize = UDim2.new(0, 0, 0, math.max(0, height))
         end)
     end
 
@@ -6763,6 +6796,33 @@ local function createWindowImpl(title, windowImage, theme)
             SortOrder = Enum.SortOrder.LayoutOrder,
             Padding = UDim.new(0, 9),
         })
+
+        -- Normally Roblox sizes this canvas automatically. These signals
+        -- also maintain the manual Drop-In fallback when elements are
+        -- removed, hidden, resized, or added after the transition.
+        local pageChildSignals = {}
+        local function watchPageChild(child)
+            if not child:IsA("GuiObject") or pageChildSignals[child] then return end
+            pageChildSignals[child] = {
+                child:GetPropertyChangedSignal("Size"):Connect(function() updateCanvas(Page, PageLayout) end),
+                child:GetPropertyChangedSignal("Visible"):Connect(function() updateCanvas(Page, PageLayout) end),
+            }
+        end
+        table.insert(connections, Page.ChildAdded:Connect(function(child)
+            watchPageChild(child)
+            updateCanvas(Page, PageLayout)
+        end))
+        table.insert(connections, Page.ChildRemoved:Connect(function(child)
+            local signals = pageChildSignals[child]
+            if signals then
+                for _, signal in ipairs(signals) do signal:Disconnect() end
+                pageChildSignals[child] = nil
+            end
+            updateCanvas(Page, PageLayout)
+        end))
+        table.insert(connections, PageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            updateCanvas(Page, PageLayout)
+        end))
 
         record.Name = tabName
         record.Image = removeIcon and -1 or normalizedImage
@@ -12543,8 +12603,10 @@ local function createWindowImpl(title, windowImage, theme)
         local expandTitle = nil
         local expandMeta = nil
         local expandBody = nil
+        local expandedEntry = nil
 
         local function closeExpand()
+            expandedEntry = nil
             if expandBackdrop then
                 expandBackdrop.Visible = false
             end
@@ -12554,46 +12616,39 @@ local function createWindowImpl(title, windowImage, theme)
             end
         end
 
-        local function openExpand(entry)
-            if not expandPanel or not expandBackdrop then
-                return
-            end
-
+        local function refreshExpandedAccent(entry)
             local level = tostring(entry.level or "Info")
+            local tracksAccent = string.lower(level) == "info"
             local levelColor = (typeof(entry.color) == "Color3") and entry.color or stateColor(level, nil) or Theme.Blue
-            -- Info entries adopt the live window accent (the rows do the
-            -- same); severity and custom rows keep their own colors.
-            local displayColor = (level == "Info") and Theme.Blue or levelColor
-            local timestamp = tonumber(entry.timestamp) or os.time()
-            local message = tostring(entry.message or "")
-            local source = tostring(entry.source or "console")
-
+            local displayColor = tracksAccent and Theme.Blue or levelColor
             expandAccent.BackgroundColor3 = displayColor
-            local accentSemantic = level ~= "Info"
-            pcall(function()
-                expandAccent:SetAttribute("MoonSemanticColor", accentSemantic)
-            end)
-            untagObjectColors(expandAccent)
-
-            if not accentSemantic then
-                tagObjectColors(expandAccent)
-            end
-
-            expandTitle.Text = "Console entry"
-
             local hex = string.format(
                 "#%02X%02X%02X",
                 math.floor(displayColor.R * 255 + 0.5),
                 math.floor(displayColor.G * 255 + 0.5),
                 math.floor(displayColor.B * 255 + 0.5))
-
             expandMeta.Text = string.format(
                 '<font color="%s">%s</font>  ·  %s  ·  %s',
                 hex,
                 string.upper(level),
-                os.date("%Y-%m-%d %H:%M:%S", timestamp),
-                source)
+                os.date("%Y-%m-%d %H:%M:%S", tonumber(entry.timestamp) or os.time()),
+                tostring(entry.source or "console"))
+        end
 
+        local function openExpand(entry)
+            if not expandPanel or not expandBackdrop then
+                return
+            end
+
+            expandedEntry = entry
+            local tracksAccent = string.lower(tostring(entry.level or "Info")) == "info"
+            untagObjectColors(expandAccent)
+            pcall(function()
+                expandAccent:SetAttribute("MoonSemanticColor", not tracksAccent)
+            end)
+            refreshExpandedAccent(entry)
+            expandTitle.Text = "Console entry"
+            local message = tostring(entry.message or "")
             expandBody.Text = message
 
             -- Rough height estimate for the inner label; real clients
@@ -12747,9 +12802,16 @@ local function createWindowImpl(title, windowImage, theme)
 
         sinkConsoleInput()
 
+        -- Only live Info rows go here; the list is replaced on each render.
+        -- Their stored log color is a historical snapshot, never the display
+        -- color. Semantic severity/custom rows remain pinned to their snapshot.
+        local consoleInfoRows = {}
+
         local function entryRow(entry, layoutOrder)
             local level = tostring(entry.level or "Info")
-            local levelColor = (typeof(entry.color) == "Color3") and entry.color or stateColor(level, nil) or Theme.Blue
+            local tracksAccent = string.lower(level) == "info"
+            local levelColor = tracksAccent and Theme.Blue
+                or ((typeof(entry.color) == "Color3") and entry.color or stateColor(level, nil) or Theme.Blue)
 
             local row = create("Frame", {
                 Name = "Entry",
@@ -12762,10 +12824,6 @@ local function createWindowImpl(title, windowImage, theme)
             })
             addCorner(row, 7)
 
-            -- Info rows adopt the accent (tagged at creation); severity
-            -- and custom rows are pinned forever.
-            local tracksAccent = level == "Info"
-
             local levelBar = create("Frame", {
                 Name = "LevelBar",
                 Parent = row,
@@ -12775,10 +12833,10 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 903,
             })
 
-            if not tracksAccent then
-                untagObjectColors(levelBar)
-                markSemanticColor(levelBar)
-            end
+            -- Drop incidental theme tags. Fixed roles are pinned; Info is
+            -- explicitly repainted after each theme update.
+            untagObjectColors(levelBar)
+            if not tracksAccent then markSemanticColor(levelBar) end
 
             create("TextLabel", {
                 Name = "Time",
@@ -12823,9 +12881,10 @@ local function createWindowImpl(title, windowImage, theme)
                 TextXAlignment = Enum.TextXAlignment.Right,
                 ZIndex = 903,
             })
-            if not tracksAccent then
-                untagObjectColors(levelLabel)
-                markSemanticColor(levelLabel)
+            untagObjectColors(levelLabel)
+            if not tracksAccent then markSemanticColor(levelLabel) end
+            if tracksAccent then
+                table.insert(consoleInfoRows, { bar = levelBar, label = levelLabel })
             end
 
             -- Whole row expands the entry into the fixed "extra menu".
@@ -12845,6 +12904,7 @@ local function createWindowImpl(title, windowImage, theme)
         end
 
         renderConsoleEntries = function()
+            consoleInfoRows = {}
             for _, child in ipairs(consoleListFrame:GetChildren()) do
                 if child.Name == "Entry" or child.Name == "Empty" then
                     child:Destroy()
@@ -12889,6 +12949,18 @@ local function createWindowImpl(title, windowImage, theme)
 
             local topColor = Theme.MainBackground
             local accentColor = Theme.Blue
+
+            -- Update in place so theme swaps preserve scroll position, the
+            -- open detail panel and existing rows without rebuilding the log.
+            for _, infoRow in ipairs(consoleInfoRows) do
+                if infoRow.bar.Parent and infoRow.label.Parent then
+                    infoRow.bar.BackgroundColor3 = accentColor
+                    infoRow.label.TextColor3 = accentColor
+                end
+            end
+            if expandedEntry and string.lower(tostring(expandedEntry.level or "Info")) == "info" then
+                refreshExpandedAccent(expandedEntry)
+            end
 
             if typeof(consoleTitleLabel) == "table" then
                 consoleTitleLabel.TextColor3 = textColorFor(topColor)
