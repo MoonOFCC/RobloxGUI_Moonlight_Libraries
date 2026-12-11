@@ -363,7 +363,8 @@
             Bottom). Length is the long-axis size in pixels (default 300,
             minimum 120), clamped to the screen. Extra buttons scroll. Collapse
             fades buttons in reverse creation order before smoothly shrinking;
-            controls stay put and follow the accent. Default button fills follow
+            expansion grows first, then fades buttons in creation order.
+            Controls stay put and follow the accent. Default button fills follow
             Card. visualOptions:
             { Side = "Right", CustomColorCode = Color3 } -- color is optional;
             default background follows MainBackground. Close destroys the bar;
@@ -2624,6 +2625,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         end
         local alive, collapsed, shown = true, false, true
         local transitionGeneration = 0
+        local expanding, revealStarted = false, false
         local entries = {}
         local hovered = nil
         local resizeConnection = nil
@@ -2809,6 +2811,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         -- from resurrecting a bar after rapid repeated clicks.
         local function settleTransition()
             transitionGeneration = transitionGeneration + 1
+            expanding, revealStarted = false, false
             cancelTweens(root, { Size = true })
             for _, item in ipairs(entries) do
                 if item._alive then item:_restoreFade() end
@@ -2843,6 +2846,9 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
             clearHover()
             local token = transitionGeneration
             if not shown then
+                for _, item in ipairs(entries) do
+                    if item._alive then item.Frame.Visible = item._visible and not collapsed end
+                end
                 layout()
                 return collapsed
             end
@@ -2868,17 +2874,45 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                     end
                 end)
             else
-                -- Grow first, then reveal fully restored buttons, including
-                -- any created while the toolbar was collapsed.
+                -- Keep everything transparent while the shell grows, then
+                -- fade in first-created to last-created (the reverse of collapse).
+                expanding, revealStarted = true, false
                 for _, item in ipairs(entries) do
-                    if item._alive then item.Frame.Visible = item._visible end
+                    if item._alive then
+                        item.Frame.Visible = item._visible
+                        item:_prepareFadeIn()
+                    end
                 end
                 layout(true)
                 list.Visible = false
                 task.delay(0.18, function()
-                    if alive and not collapsed and shown and transitionGeneration == token then
-                        list.Visible = true
+                    if not alive or collapsed or not shown or transitionGeneration ~= token then return end
+                    revealStarted = true
+                    list.Visible = true
+                    local revealing = {}
+                    for _, item in ipairs(entries) do
+                        if item._alive and item._visible and item._fading then table.insert(revealing, item) end
                     end
+                    local step = #revealing > 1 and math.min(0.025, 0.12 / (#revealing - 1)) or 0
+                    for index, item in ipairs(revealing) do
+                        task.delay((index - 1) * step, function()
+                            if alive and not collapsed and shown and transitionGeneration == token
+                                and item._alive and item._visible and item._fading then
+                                item:_fadeIn(token)
+                            end
+                        end)
+                    end
+                    task.delay(math.max(0, #revealing - 1) * step + 0.09, function()
+                        if alive and not collapsed and shown and transitionGeneration == token then
+                            expanding, revealStarted = false, false
+                            -- Hidden entries may have been skipped by the reveal.
+                            for _, item in ipairs(entries) do
+                                if item._alive and item._fading and not item._revealing then
+                                    item:_restoreFade()
+                                end
+                            end
+                        end
+                    end)
                 end)
             end
             return collapsed
@@ -2965,6 +2999,33 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                     end
                 end
             end
+            function item:_prepareFadeIn()
+                cancelTweens(frame, { BackgroundTransparency = true })
+                self._fading = true
+                frame.BackgroundTransparency = 1
+                if iconObject then
+                    cancelTweens(iconObject, { ImageTransparency = true, TextTransparency = true })
+                    if iconObject:IsA("ImageLabel") then iconObject.ImageTransparency = 1
+                    else iconObject.TextTransparency = 1 end
+                end
+            end
+            function item:_fadeIn(token)
+                if self._revealing then return end
+                self._revealing = true
+                makeTween(frame, 0.09, { BackgroundTransparency = self._enabled and 0 or 0.5 })
+                if iconObject then
+                    if iconObject:IsA("ImageLabel") then
+                        makeTween(iconObject, 0.09, { ImageTransparency = 0 })
+                    else
+                        makeTween(iconObject, 0.09, { TextTransparency = 0 })
+                    end
+                end
+                task.delay(0.09, function()
+                    if alive and not collapsed and shown and transitionGeneration == token and self._alive then
+                        self:_restoreFade()
+                    end
+                end)
+            end
             function item:_restoreFade()
                 cancelTweens(frame, { BackgroundTransparency = true })
                 if iconObject then
@@ -2973,6 +3034,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                     else iconObject.TextTransparency = 0 end
                 end
                 self._fading = false
+                self._revealing = false
                 self:_paint()
             end
             function item:SetName(value)
@@ -3023,6 +3085,9 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 if not self._alive then return false end
                 self._visible = value == true
                 frame.Visible = self._visible and not collapsed
+                if expanding and self._visible and self._fading and revealStarted then
+                    self:_fadeIn(transitionGeneration)
+                end
                 if not self._visible and hovered == self then hovered = nil; paint() end
                 updateCanvas()
                 return self._visible
@@ -3036,7 +3101,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 return true
             end
             frame.MouseEnter:Connect(function()
-                if not alive or not item._alive or collapsed then return end
+                if not alive or not item._alive or collapsed or item._fading then return end
                 item._hover = true
                 hovered = item
                 paint()
@@ -3050,13 +3115,17 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
                 if options.UnhoverSound then playSound(options.UnhoverSound) end
             end)
             frame.MouseButton1Click:Connect(function()
-                if alive and not collapsed and item._alive and item._enabled then
+                if alive and not collapsed and item._alive and item._enabled and not item._fading then
                     if options.ClickSound then playSound(options.ClickSound) end
                     if callback then pcallCallback(callback) end
                 end
             end)
             table.insert(entries, item)
             renderIcon()
+            if expanding then
+                item:_prepareFadeIn()
+                if revealStarted then item:_fadeIn(transitionGeneration) end
+            end
             updateCanvas()
             paint()
             return item
@@ -10862,10 +10931,14 @@ local function createWindowImpl(title, windowImage, theme)
             -- Single writer for an option button's colors. Reads the
             -- option's hover flag so theme refreshes (refreshDynamic /
             -- refreshAllHovers) never clobber the hover state: a hovered
-            -- button keeps the hover palette (BlueLight/CardHover) with the
+            -- button keeps its hover palette (BlueLight/brightened Secondary) with the
             -- CURRENT theme values instead of snapping back to the base
             -- colors. Also cancels any in-flight hover tween so a stale
             -- tween can never override a finished MouseLeave/refresh.
+            local function unselectedOptionHover()
+                return Theme.Secondary:Lerp(Color3.new(1, 1, 1), 0.12)
+            end
+
             local function applyOptionColor(option)
                 local button = optionButtons[option]
 
@@ -10883,7 +10956,7 @@ local function createWindowImpl(title, windowImage, theme)
                     background = hovered and Theme.BlueLight or Theme.Blue
                     text = textColorFor(background)
                 else
-                    background = hovered and Theme.CardHover or Theme.Secondary
+                    background = hovered and unselectedOptionHover() or Theme.Secondary
                     text = Theme.Text
                 end
 
@@ -11015,7 +11088,7 @@ local function createWindowImpl(title, windowImage, theme)
                         optionHover.hovered = true
                         option.Hovered = true
                         makeTween(OptionButton, 0.12, {
-                            BackgroundColor3 = option.Selected and Theme.BlueLight or Theme.CardHover,
+                            BackgroundColor3 = option.Selected and Theme.BlueLight or unselectedOptionHover(),
                         })
                     end)
 
