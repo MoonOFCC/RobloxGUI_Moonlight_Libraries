@@ -1592,6 +1592,14 @@ local function trackHover(object, apply)
     return entry
 end
 
+-- Static inner control backgrounds still need a live re-apply on every
+-- theme swap (including when an accent happens to equal their old color).
+local function trackSecondarySurface(object)
+    return trackHover(object, function()
+        object.BackgroundColor3 = Theme.Secondary
+    end)
+end
+
 local function refreshAllHovers()
     for index = #hoverTracked, 1, -1 do
         local entry = hoverTracked[index]
@@ -2578,11 +2586,6 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
         markSemanticColor(object)
     end
 
-    local function readableOn(color)
-        local brightness = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B
-        return brightness > 0.52 and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(255, 255, 255)
-    end
-
     function window:CreateNewToolbar(name, toolbarType, length, visualOptions)
         if type(name) ~= "string" or name == "" then
             libWarn("[MoonLib] CreateNewToolbar expects a non-empty name")
@@ -2786,7 +2789,7 @@ local function installToolbarAPI(window, screenGui, registerRefresh, connections
             if hovered and hovered._alive and not collapsed and shown then
                 local color = hovered._color or Theme.Card
                 tip.BackgroundColor3 = color
-                tip.TextColor3 = readableOn(color)
+                tip.TextColor3 = textColorFor(color)
                 tip.Text = hovered._description
                 tip.Visible = tip.Text ~= ""
             else
@@ -6901,7 +6904,7 @@ local function createWindowImpl(title, windowImage, theme)
             local CloseButton = create("TextButton", {
                 Name = "Close",
                 Parent = panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0),
                 Position = UDim2.new(1, -12, 0, 8),
@@ -6914,6 +6917,7 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 122,
             })
             addCorner(CloseButton, 8)
+            trackSecondarySurface(CloseButton)
 
             if not showCloseButton then
                 CloseButton.Visible = false
@@ -8689,7 +8693,7 @@ local function createWindowImpl(title, windowImage, theme)
             local cancelButton = create("TextButton", {
                 Name = "Cancel",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 16, 0, 288),
                 Size = UDim2.new(0, 120, 0, 34),
@@ -8701,6 +8705,7 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 123,
             })
             addCorner(cancelButton, 8)
+            trackSecondarySurface(cancelButton)
 
             local doneButton = create("TextButton", {
                 Name = "Done",
@@ -9060,7 +9065,7 @@ local function createWindowImpl(title, windowImage, theme)
             local BindButton = create("TextButton", {
                 Name = "Bind",
                 Parent = Row,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -12, 0.5, 0),
@@ -9082,7 +9087,7 @@ local function createWindowImpl(title, windowImage, theme)
             local bigKey = create("Frame", {
                 Name = "BigKey",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(0.5, 0),
                 Position = UDim2.new(0.5, 0, 0, 46),
@@ -9091,6 +9096,7 @@ local function createWindowImpl(title, windowImage, theme)
             })
             addCorner(bigKey, 14)
             addStroke(bigKey, Theme.ElementStroke, 1, 0.25)
+            trackSecondarySurface(bigKey)
 
             local bigKeyLabel = create("TextLabel", {
                 Name = "BigKeyLabel",
@@ -9124,7 +9130,7 @@ local function createWindowImpl(title, windowImage, theme)
             local clearButton = create("TextButton", {
                 Name = "Clear",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 16, 0, 204),
                 Size = UDim2.new(0, 80, 0, 32),
@@ -9136,11 +9142,12 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 123,
             })
             addCorner(clearButton, 8)
+            trackSecondarySurface(clearButton)
 
             local cancelButton = create("TextButton", {
                 Name = "Cancel",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 108, 0, 204),
                 Size = UDim2.new(0, 84, 0, 32),
@@ -9152,6 +9159,7 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 123,
             })
             addCorner(cancelButton, 8)
+            trackSecondarySurface(cancelButton)
 
             local saveButton = create("TextButton", {
                 Name = "Save",
@@ -9171,16 +9179,16 @@ local function createWindowImpl(title, windowImage, theme)
             addCorner(saveButton, 8)
 
             local bindHover = trackHover(BindButton, function(hovered)
-                BindButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+                BindButton.BackgroundColor3 = hovered and hoverColorFor(Theme.Secondary) or Theme.Secondary
             end)
 
             BindButton.MouseEnter:Connect(function()
                 bindHover.hovered = true
-                makeTween(BindButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) })
+                makeTween(BindButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.Secondary) })
             end)
             BindButton.MouseLeave:Connect(function()
                 bindHover.hovered = false
-                makeTween(BindButton, 0.12, { BackgroundColor3 = Theme.PanelLight })
+                makeTween(BindButton, 0.12, { BackgroundColor3 = Theme.Secondary })
             end)
 
             local unbindHover = trackHover(UnbindButton, function(hovered)
@@ -9470,7 +9478,7 @@ local function createWindowImpl(title, windowImage, theme)
             local MinusButton = create("TextButton", {
                 Name = "Minus",
                 Parent = Row,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -140, 0.5, 0),
@@ -9487,7 +9495,7 @@ local function createWindowImpl(title, windowImage, theme)
             local ValueBox = create("TextBox", {
                 Name = "Value",
                 Parent = Row,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -48, 0.5, 0),
@@ -9502,11 +9510,12 @@ local function createWindowImpl(title, windowImage, theme)
             })
             addCorner(ValueBox, 8)
             addStroke(ValueBox, Theme.ElementStroke, 1, 0.4)
+            trackSecondarySurface(ValueBox)
 
             local PlusButton = create("TextButton", {
                 Name = "Plus",
                 Parent = Row,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -12, 0.5, 0),
@@ -9571,16 +9580,16 @@ local function createWindowImpl(title, windowImage, theme)
             end)
 
             local minusHover = trackHover(MinusButton, function(hovered)
-                MinusButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+                MinusButton.BackgroundColor3 = hovered and hoverColorFor(Theme.Secondary) or Theme.Secondary
             end)
             local plusHover = trackHover(PlusButton, function(hovered)
-                PlusButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+                PlusButton.BackgroundColor3 = hovered and hoverColorFor(Theme.Secondary) or Theme.Secondary
             end)
 
-            MinusButton.MouseEnter:Connect(function() minusHover.hovered = true; makeTween(MinusButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) }) end)
-            MinusButton.MouseLeave:Connect(function() minusHover.hovered = false; makeTween(MinusButton, 0.12, { BackgroundColor3 = Theme.PanelLight }) end)
-            PlusButton.MouseEnter:Connect(function() plusHover.hovered = true; makeTween(PlusButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.PanelLight) }) end)
-            PlusButton.MouseLeave:Connect(function() plusHover.hovered = false; makeTween(PlusButton, 0.12, { BackgroundColor3 = Theme.PanelLight }) end)
+            MinusButton.MouseEnter:Connect(function() minusHover.hovered = true; makeTween(MinusButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.Secondary) }) end)
+            MinusButton.MouseLeave:Connect(function() minusHover.hovered = false; makeTween(MinusButton, 0.12, { BackgroundColor3 = Theme.Secondary }) end)
+            PlusButton.MouseEnter:Connect(function() plusHover.hovered = true; makeTween(PlusButton, 0.12, { BackgroundColor3 = hoverColorFor(Theme.Secondary) }) end)
+            PlusButton.MouseLeave:Connect(function() plusHover.hovered = false; makeTween(PlusButton, 0.12, { BackgroundColor3 = Theme.Secondary }) end)
 
             local NumberInputObject = {
                 Frame = Row,
@@ -9710,7 +9719,7 @@ local function createWindowImpl(title, windowImage, theme)
             local ValueButton = create("TextButton", {
                 Name = "Value",
                 Parent = Row,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0.3, 4, 0, 9),
                 Size = UDim2.new(0.52, -56, 0, 30),
@@ -9736,7 +9745,7 @@ local function createWindowImpl(title, windowImage, theme)
             local CopyChip = create("TextButton", {
                 Name = "CopyChip",
                 Parent = Row,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -12, 0.5, 0),
@@ -9750,6 +9759,7 @@ local function createWindowImpl(title, windowImage, theme)
             })
             addCorner(CopyChip, 7)
             addStroke(CopyChip, Theme.ElementStroke, 1, 0.3)
+            trackSecondarySurface(CopyChip)
 
             local function render()
                 TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
@@ -9791,16 +9801,16 @@ local function createWindowImpl(title, windowImage, theme)
             end
 
             local valueHover = trackHover(ValueButton, function(hovered)
-                ValueButton.BackgroundColor3 = hovered and hoverColorFor(Theme.PanelLight) or Theme.PanelLight
+                ValueButton.BackgroundColor3 = hovered and hoverColorFor(Theme.Secondary) or Theme.Secondary
             end)
 
             ValueButton.MouseEnter:Connect(function()
                 valueHover.hovered = true
-                ValueButton.BackgroundColor3 = hoverColorFor(Theme.PanelLight)
+                ValueButton.BackgroundColor3 = hoverColorFor(Theme.Secondary)
             end)
             ValueButton.MouseLeave:Connect(function()
                 valueHover.hovered = false
-                ValueButton.BackgroundColor3 = Theme.PanelLight
+                ValueButton.BackgroundColor3 = Theme.Secondary
             end)
 
             local CopyObject = {
@@ -10053,7 +10063,7 @@ local function createWindowImpl(title, windowImage, theme)
             local addStopButton = create("TextButton", {
                 Name = "AddStop",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 16, 0, 100),
                 Size = UDim2.new(0, 120, 0, 30),
@@ -10065,11 +10075,12 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 123,
             })
             addCorner(addStopButton, 8)
+            trackSecondarySurface(addStopButton)
 
             local removeStopButton = create("TextButton", {
                 Name = "RemoveStop",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 AnchorPoint = Vector2.new(1, 0),
                 Position = UDim2.new(1, -16, 0, 100),
@@ -10082,6 +10093,7 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 123,
             })
             addCorner(removeStopButton, 8)
+            trackSecondarySurface(removeStopButton)
 
             -- Inline HSV editor for the selected stop (same math and
             -- layout family as the color picker element).
@@ -10226,7 +10238,7 @@ local function createWindowImpl(title, windowImage, theme)
             local cancelButton = create("TextButton", {
                 Name = "Cancel",
                 Parent = shell.Panel,
-                BackgroundColor3 = Theme.PanelLight,
+                BackgroundColor3 = Theme.Secondary,
                 BorderSizePixel = 0,
                 Position = UDim2.new(0, 16, 0, 350),
                 Size = UDim2.new(0, 120, 0, 34),
@@ -10238,6 +10250,7 @@ local function createWindowImpl(title, windowImage, theme)
                 ZIndex = 123,
             })
             addCorner(cancelButton, 8)
+            trackSecondarySurface(cancelButton)
 
             local doneButton = create("TextButton", {
                 Name = "Done",
@@ -10870,7 +10883,7 @@ local function createWindowImpl(title, windowImage, theme)
                     background = hovered and Theme.BlueLight or Theme.Blue
                     text = textColorFor(background)
                 else
-                    background = hovered and Theme.CardHover or Theme.PanelLight
+                    background = hovered and Theme.CardHover or Theme.Secondary
                     text = Theme.Text
                 end
 
@@ -10969,7 +10982,7 @@ local function createWindowImpl(title, windowImage, theme)
                     local OptionButton = create("TextButton", {
                         Name = "Option_" .. tostring(index),
                         Parent = OptionsFrame,
-                        BackgroundColor3 = Theme.PanelLight,
+                        BackgroundColor3 = Theme.Secondary,
                         BorderSizePixel = 0,
                         Size = UDim2.new(1, -8, 0, 36),
                         Font = Enum.Font.GothamBold,
