@@ -34,8 +34,8 @@
     type's defined color (default false). Window:SetAnnounceCustomIcon
     picks a custom image for the Custom state (default star).
 
-    Before running, host MoonLib.lua somewhere raw and set the URL,
-    or require it as a ModuleScript in Studio:
+    The executor example below loads the library from its raw URL.
+    Alternatively, require it as a ModuleScript in Studio:
 
         local MoonLib = require(script.Parent.MoonLib)
 ]]
@@ -912,7 +912,7 @@ ToolbarDemo:SetSubtitle("Create, collapse and close an edge-attached toolbar")
 
 ToolbarDemo:CreateInfoCard(
     "Toolbar demo",
-    "Choose a layout, then create it. Hover buttons for descriptions.",
+    "Choose a layout and ghost-button count, then create it. Recreate to apply changes.",
     nil, 1
 )
 
@@ -926,6 +926,7 @@ local toolbarLayouts = {
 }
 local selectedToolbarLayout = "Vertical - Right"
 local demoToolbar = nil
+local ghostButtonCount = 0
 
 local toolbarDropdown = ToolbarDemo:CreateDropdown("Toolbar type", {
     "Vertical - Right",
@@ -938,6 +939,12 @@ local toolbarDropdown = ToolbarDemo:CreateDropdown("Toolbar type", {
     end
 end, 2)
 toolbarDropdown:SetValue(selectedToolbarLayout, false)
+
+-- Extra no-op buttons make it easy to exercise overflow in any layout.
+-- The count takes effect the next time Create is pressed.
+ToolbarDemo:CreateNumberInput("Ghost button count", 0, function(value)
+    ghostButtonCount = value
+end, 3, { Min = 0, Max = 100, Step = 1 })
 
 ToolbarDemo:CreateButton("Create selected toolbar", function()
     -- Replacing by name also works after the toolbar's X has destroyed it.
@@ -973,24 +980,28 @@ ToolbarDemo:CreateButton("Create selected toolbar", function()
     demoToolbar:CreateButton("Themes", "Open the Themes tab", function()
         Window:SelectTab("Themes")
     end, Color3.fromRGB(35, 75, 110), 6)
-end, nil, 3)
+
+    for i = 1, ghostButtonCount do
+        demoToolbar:CreateButton("Ghost " .. i, "Test button " .. i, nil, nil, 6 + i)
+    end
+end, nil, 4)
 
 ToolbarDemo:CreateButton("Hide example toolbar", function()
     if demoToolbar then
         demoToolbar:SetShownState(false)
     end
-end, nil, 4)
+end, nil, 5)
 
 ToolbarDemo:CreateButton("Show example toolbar", function()
     if not demoToolbar or not demoToolbar:SetShownState(true) then
         Window:AnnounceWarn("Create the toolbar first; its X destroys it.", "Toolbar", 4)
     end
-end, nil, 5)
+end, nil, 6)
 
 ToolbarDemo:CreateButton("Remove example toolbar", function()
     Window:RemoveToolbar("Example toolbar")
     demoToolbar = nil
-end, nil, 6)
+end, nil, 7)
 
 -- Toolbar controls: minus collapses to Close and Uncollapse; X destroys.
 -- Other available methods: toolbar:SetLength(400), :SetCollapsed(true),
