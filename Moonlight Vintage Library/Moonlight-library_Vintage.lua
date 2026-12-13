@@ -23,16 +23,397 @@
             CornerRadius = 8,
         })
 
-    ===========================================================
-    DESCRIPTION / API INDEX (also: MoonLib.Description table or
-    MoonLib:Help("topic") in-game)
-    ===========================================================
+    FEATURES AT A GLANCE
+    --------------------
+    - Tabbed windows with buttons, inputs, pickers, dropdowns and progress.
+    - Theme presets, custom colors/fonts, export/import and previews.
+    - Toasts, in-page banners, announcement history, and a separate
+      console with expandable entries.
+    - Screen-edge toolbars, tab transitions, tooltips and optional sounds.
+    - Clipboard helpers where a compatible executor API is available.
+
+    GUIDE CONTENTS
+    --------------
+    1. Tab controls: arguments, callback arguments, and handle returns
+    2. Window/tab/theme return quick reference
+    3. Theme keys, registry and shareable tokens
+    4. Announcements, window, toolbar and tab features
+    5. Environment notes
+    In game, use MoonLib:Help("Elements"), :Help("Themes"),
+    :Help("Announce"), :Help("Window"), or :Help("Tabs").
+
+    READING THIS REFERENCE
+    ----------------------
+    `?` means optional (use nil to skip a positional argument).
+    `->` shows what the method returns; it does NOT describe callback
+    arguments. Each interactive control lists those separately as
+    `Callback:`. `no return` means Lua supplies nil to an assignment.
+    `order` is the tab's LayoutOrder; lower numbers appear first.
+
+    A Tab:Create... call returns its control handle, or nil if creation
+    fails. Handles expose their backing GUI instance as .Frame, EXCEPT
+    for CreateAnnouncement's banner handle, which does not expose .Frame.
+    Setters with `fire?` are normally silent unless fire is truthy;
+    pass true to fire. NumberInput specifically requires true. Not every
+    handle has every method; see each control's list below.
+
+    TAB ELEMENTS: CONTROLS AND CALLBACKS
+    ====================================
+
+    DISPLAY AND BUTTONS
+
+    Tab:CreateLabel(text, order?, color?, options?) -> basic handle | nil
+    Tab:CreateHeader(title, subtitle?, order?, options?) -> basic handle | nil
+    Tab:CreateInfoCard(title, description, accentColor?, order?, options?)
+        -> basic handle | nil
+    Tab:CreateStatCard(title, value, accentColor?, order?, options?)
+        -> basic handle | nil
+    Tab:CreateButton(text, callback?, customColor?, order?, options?)
+        -> basic handle | nil
+        Callback: function() -- no arguments, on click.
+    Tab:CreateDangerButton(text, callback?, order?, options?)
+        -> basic handle | nil
+        Callback: function() -- no arguments, only after confirmation.
+        The first click arms the button; click again within ~3 seconds.
+
+    Basic handles (the six creators above):
+        h.Frame                         -> backing GuiObject
+        h:SetText(text)                 -> true if a text target was found
+        h:GetText()                     -> string | nil
+        h:SetEnabled(bool)              -> resulting boolean state
+        h:IsEnabled()                   -> boolean
+        h:SetVisible(bool)              -> resulting boolean state
+        h:IsVisible()                   -> boolean
+        h:Destroy()                     -> true
+        SetText/GetText target the primary text; StatCard uses its value.
+        Disabling a basic button dims it and blocks its primary callback.
+
+    TOGGLE
+
+    Tab:CreateToggle(text, default?, callback?, order?, customColor?, options?)
+        -> toggle handle | nil
+        Callback: function(enabled) -- enabled: boolean, the NEW state.
+        h:GetValue()                    -> boolean
+        h:SetValue(bool, fire?)         -> no return; fires if fire is truthy
+        h:Toggle()                      -> no return; flips and fires callback
+        h:Destroy()                     -> no return
+
+    SLIDER
+
+    Tab:CreateSlider(text, defaultState?, callback?, defaultValue?, min?, max?,
+        order?, customColor?, options?) -> slider handle | nil
+        Callback: function(enabled, value)
+            enabled: boolean toggle state; value: number. Both are sent
+            on drag and on toggle, in THAT order. Drag values are floored;
+            programmatic SetValue clamps to the range without flooring.
+        Default range is 0..100. Reversed bounds are swapped.
+        h:GetValue()                    -> number
+        h:IsEnabled()                   -> boolean (the slider's toggle state)
+        h:SetValue(number, fire?)       -> no return; optionally fires callback
+        h:SetEnabled(bool, fire?)       -> no return; optionally fires callback
+        h:Destroy()                     -> no return
+        IsEnabled describes the value passed to the callback; it is not
+        the basic handle's disabled-interaction switch.
+
+    TEXTBOX
+
+    Tab:CreateTextbox(text, placeholder?, callback?, order?, customColor?,
+        defaultValue?, options?) -> textbox handle | nil
+        Callback: function(text, enterPressed)
+            text: string; enterPressed: boolean. Fires on FocusLost.
+        h.Input                         -> backing TextBox instance
+        h:GetValue()                    -> string
+        h:SetValue(value, fire?)        -> resulting string
+        h:Clear(fire?)                  -> ""
+        h:SetPlaceholder(text)          -> no return
+        h:Focus() / h:Destroy()         -> no return
+        A programmatic callback receives enterPressed == false.
+
+    DROPDOWN -- values, IDs, and selection
+
+    Tab:CreateDropdown(text, choices, callback?, order?, customColor?,
+        multiSelect?, elementOptions?) -> dropdown handle | nil
+        choices = a table of [id] = value, or function() -> such a table.
+        Values must be strings or numbers and are displayed/returned as
+        strings. An ID is the ORIGINAL TABLE KEY, not the visual position.
+        Array choices therefore use 1, 2, ... as IDs; a keyed table keeps
+        its keys. multiSelect == true or "Multi" enables multi-selection.
+
+        SINGLE Callback: function(value, id)
+            value: string | nil, id: original key | nil.
+        MULTI Callback: function(values, ids)
+            values: array of strings, ids: parallel array of original
+            keys. values[i] and ids[i] describe the SAME option. Arrays
+            follow option order, not click order. Empty selection gives
+            {} and {}; single selection gives nil, nil.
+        The callback order is VALUE FIRST, ID SECOND in both modes.
+
+        Example -- the two callback arguments are NOT reversed:
+            local difficulty = Tab:CreateDropdown("Difficulty", {
+                [10] = "Easy", [20] = "Hard",
+            }, function(value, id)
+                print(value, id) -- choosing Hard prints: Hard  20
+            end, 1)
+            difficulty:SetValue(20, true) -- select by ID; also call callback
+            local value = difficulty:GetValue() -- "Hard"
+            local id = difficulty:GetIds()     -- 20
+
+        Multi example:
+            local modules = Tab:CreateDropdown("Modules", {
+                fly = "Fly", esp = "ESP",
+            }, function(values, ids)
+                for i, value in ipairs(values) do
+                    print(value, ids[i]) -- e.g. Fly  fly
+                end
+            end, 2, nil, true)
+            modules:SetValue({ "Fly", "ESP" }, true)
+            local values, ids = modules:GetSelection()
+
+        h:GetValue()                    -> string | nil (single), or values[]
+        h:GetIds()                      -> id | nil (single), or ids[]
+        h:GetSelection()                -> values[], ids[] in BOTH modes
+        h:GetOptions()                  -> all values[], all ids[]
+        h:GetMode()                     -> "Single" | "Multi"
+        h:SetValue(valueOrId, fire?)    -> true if any option matched,
+                                           otherwise false; multi takes an array
+        h:Clear(fire?)                  -> no return; optionally calls callback
+        h:Refresh(choices?, fire?)      -> true; rebuilds using new/current source
+        h:SetOptions(choices, fire?)    -> true; alias of Refresh
+        h:GetSource()                   -> current table | function
+        h:SetRefreshOnOpen(bool)        -> no return
+        h:SetOpen(bool)                 -> no return; does not refresh by itself
+        h:IsOpen()                      -> boolean
+        h:Destroy()                     -> no return
+        Choices are refreshed when the header is opened by default; a
+        source function is evaluated then as well as on creation/Refresh.
+        Refresh preserves selections by displayed value where possible.
+        SetValue accepts matching values or original IDs; if a value and
+        another ID collide, the first matching option in option order wins.
+        fire is opt-in and only fires when at least one option matched. Clear(true) may
+        send nil, nil (single) or two empty arrays (multi).
+
+    KEYBIND AND KEYBIND RECORDER
+
+    Tab:CreateKeybind(text, defaultKey?, callback?, order?, options?)
+    Tab:CreateKeybindRecorder(text, defaultKey?, callback?, order?, options?)
+        -> keybind handle | nil
+        Callback: function(key) -- Enum.KeyCode | nil (unbound).
+        These controls REPORT a changed binding; they do not run your
+        feature when the bound key is pressed. Connect your own input logic.
+        Keybind captures in-row; Recorder opens a modal and commits on Save.
+        Cancel discards the modal candidate; the row's X unbinds.
+        h:GetKey()                      -> Enum.KeyCode | nil
+        h:SetKey(keyOrNil, fire?)       -> true if accepted, else false
+        h:SetBinding(keyOrNil, fire?)   -> same as SetKey
+        h:IsEnabled()                   -> boolean
+        h:SetEnabled(bool)              -> resulting boolean state
+        h:Destroy()                     -> true
+
+    COLOR PICKER
+
+    Tab:CreateColorPicker(text, defaultColor?, callback?, order?, options?)
+        -> color-picker handle | nil
+        Callback: function(color) -- color: Color3, committed by Done.
+        defaultColor / SetValue accept Color3 or a "#RRGGBB" string.
+        Changes in the modal are pending until Done; Cancel discards them.
+        h:GetValue()                    -> Color3
+        h:SetValue(colorOrHex, fire?)   -> true if valid, else false
+        h:SetColor(colorOrHex, fire?)   -> same as SetValue
+        h:IsEnabled()                   -> boolean
+        h:SetEnabled(bool)              -> resulting boolean state
+        h:Destroy()                     -> true
+
+    NUMBER INPUT
+
+    Tab:CreateNumberInput(text, defaultValue?, callback?, order?, options?)
+        -> number-input handle | nil
+        Callback: function(value) -- number; called when the value CHANGES.
+        options: { Min = number, Max = number, Step = number,
+                   Unit = string, Decimals = number, Tooltip = ... }
+        Defaults: no min/max, Step = 1, Unit = ""; decimals are derived
+        from Step. Edits snap to the step grid and clamp to the bounds.
+        h:GetValue()                    -> number
+        h:SetValue(value, fire?)        -> true if valid, else false
+        h:Increment() / h:Decrement()  -> resulting number; fire on change
+        h:IsEnabled()                   -> boolean
+        h:SetEnabled(bool)              -> resulting boolean state
+        h:Destroy()                     -> true
+        SetValue(..., true) fires only if the snapped value changed.
+
+    COPY BUTTON
+
+    Tab:CreateCopyButton(text, valueOrFunction, callback?, order?, options?)
+        -> copy-button handle | nil
+        Callback: function(text, copied) -- resolved string, success boolean.
+        A function value is called to resolve the latest text when needed.
+        h:GetValue() / h:GetText()      -> resolved string
+        h:SetValue(valueOrFunction)     -> true; SetText is an alias
+        h:Copy()                        -> boolean; fires callback on an attempt
+        h:IsEnabled()                   -> boolean
+        h:SetEnabled(bool)              -> resulting boolean state
+        h:Destroy()                     -> true
+        Disabled/destroyed buttons return false without making an attempt.
+        Clipboard support depends on the executor. Some fallback APIs do
+        not guarantee the copied text reaches the OS clipboard.
+
+    GRADIENT PICKER
+
+    Tab:CreateGradientPicker(text, defaultSequence?, callback?, order?, options?)
+        -> gradient-picker handle | nil
+        Callback: function(sequence) -- committed ColorSequence on Done.
+        The modal supports up to 10 stops; endpoints cannot be moved or
+        deleted. Cancel discards pending changes.
+        h:GetValue()                    -> ColorSequence
+        h:SetValue(sequence, fire?)     -> true if valid, else false
+        h:IsEnabled()                   -> boolean
+        h:SetEnabled(bool)              -> resulting boolean state
+        h:Destroy()                     -> true
+
+    PROGRESS ROW AND ANNOUNCEMENT BANNER
+
+    Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?, options?)
+        -> progress handle | nil; this control has no callback parameter.
+        h:SetValue(number)              -> clamped number (0..1)
+        h:GetValue()                    -> number
+        h:SetSubtitle(text)             -> true
+        h:SetIndeterminate(bool)        -> resulting boolean state
+        h:Done(finalText?)              -> true; fills and colors the bar
+        h:Destroy()                     -> true; removes the row immediately
+        A positive lifetime removes the row after that many seconds FROM
+        CREATION. With nil/0 lifetime, Done does NOT remove the row; call
+        Destroy when finished if you want it gone.
+
+    Tab:CreateAnnouncement(title, message, state?, order?, color?, icon?, options?)
+        -> banner handle | nil. States: Info, Success, Warn, Error, Custom.
+        h:GetState()                    -> normalized state string
+        h:SetState(state, color?)       -> normalized state string
+        h:GetColor()                    -> current Color3 accent
+        h:SetColor(color)               -> true if valid, else false
+        h:GetTitle() / h:GetMessage()   -> string
+        h:SetTitle(text) / h:SetMessage(text) -> true
+        h:SetIcon(imageOrNil)           -> true if accepted, else false
+        h:Dismiss() / h:Destroy()       -> no return
+        The banner is also logged to the separate console.
+
+    COMMON ELEMENT OPTIONS
+
+    All of the above factories accept the trailing options table shown
+    in their signature: { ClickSound = id, HoverSound = id,
+    UnhoverSound = id, Tooltip = "hint" }. A NumberInput combines these
+    with Min/Max/Step/Unit/Decimals in the same options table.
+    Every control handle above also has:
+        h:SetClickSound(idOrNil) / h:SetHoverSound(idOrNil)
+        h:SetUnhoverSound(idOrNil)      -> true
+        h:GetClickSound() / h:GetHoverSound() / h:GetUnhoverSound()
+                                         -> supplied id | nil
+        h:SetTooltip(textOrNil)         -> true
+        h:GetTooltip()                  -> string | nil
+    Do not assume that specialized controls have basic-handle methods
+    such as SetVisible or SetText; use the methods listed for each type.
+
+    WINDOW, TAB AND THEME RETURN QUICK REFERENCE
+    =============================================
+    MoonLib:CreateWindow(title, image?, theme?) -> Window | nil on failure
+    Window:CreateTab(name, icon?, order?)      -> Tab
+    Window:GetTab(name)                        -> Tab | nil; case-insensitive
+    Window:SelectTab(name)                     -> boolean (found/selected)
+    Tab:SetSubtitle(text)                      -> true
+    Tab:GetSubtitle()                          -> string
+    Tab:SetTabIcon(imageOrNilOrMinusOne)       -> true
+    Tab:GetTabIcon()                           -> image/glyph | -1 | nil
+    Tab:SetBadge(value)                        -> true if accepted, else false
+    Tab:GetBadge()                             -> badge value | nil
+    Window:IsVisible()                         -> boolean
+    Window:Toggle() / SetVisible(bool) / SetSize(UDim2) /
+        SetPosition(UDim2) / SetTitle(text)    -> no return
+    Window:GetTitle()                          -> string
+    Window:SetSidebarCollapsed(bool) /
+        ToggleSidebar()                        -> true
+    Window:GetSidebarCollapsed()               -> boolean
+    Window:SetWindowScale(number)              -> true, appliedScale | false
+    Window:GetWindowScale()                    -> number
+    Window:SetStateKeybind(Enum.KeyCode)       -> true if valid, else false
+    Window:GetStateKeybind()                   -> Enum.KeyCode
+    Window:SetTabTransition(style)             -> true if valid, else false
+    Window:GetTabTransition()                  -> transition string
+    Window:SetOuterColorAnimation(sequenceOrNil, type?, options?) -> boolean
+    Window:GetOuterColorAnimation()            -> config table | nil
+    Window:GetOuterColorAnimationSpeed()       -> number
+    Window:SeparateConsoleMenu(bool)           -> resulting shown state
+    Window:SetWindowImage(image) / SetImage(image) -> no return
+    Window:SetUser(name, role, image?, color?) -> true
+    Window:SetUserVisible(bool)                -> resulting boolean state
+    Window:SetDefaultSubtitle(text)            -> true
+    Window:SetProfileName(text) / SetProfileRank(text, color?) -> true
+    Window:GetProfileName() / GetProfileRank() -> string
+    Window:SetProfileRankColor(color) /
+        SetProfileCardColor(color)             -> true if valid, else false
+    Window:SetPresenceColor(color) /
+        SetPresenceStyle(style) /
+        SetPresenceImage(imageOrNil)          -> true if valid, else false
+    Window:GetPresenceColor()                  -> Color3
+    Window:GetPresenceStyle()                  -> "Dot" | "Ring" | "Hidden"
+    Window:GetPresenceImage()                  -> image identifier | nil
+    Window:SetBackground(colorOrImageOrConfig) -> boolean
+    Window:GetBackground()                     -> current color/image/config
+    Window:SetBackgroundTransparency(number) /
+        SetBackgroundImageTransparency(number) -> true
+    Window:GetBackgroundTransparency() /
+        GetBackgroundImageTransparency()      -> number
+    Window:SetFont(fontOrConfig) /
+        SetCornerRadius(number)                -> true if valid, else false
+    Window:GetFont()                           -> { Regular, Bold } font table
+    Window:GetCornerRadius()                   -> number
+    Window:Destroy()                           -> no return
+
+    Window:SetTheme(table)                     -> true (expects a table;
+                                                   invalid keys may warn)
+    Window:GetTheme()                          -> effective theme snapshot
+    Window:SetBaseColor(Color3)                -> true (invalid type asserts)
+    Window:GetBaseColor()                      -> Color3
+    Individual color setters listed below      -> true if valid, else false
+    MoonLib:RegisterTheme(name, table)         -> boolean
+    MoonLib:UnregisterTheme(name)              -> boolean (whether it existed)
+    MoonLib:GetTheme(name)                     -> copied table | nil
+    MoonLib:GetRegisteredThemes()             -> array of names
+    Window:ThemeSave(name)                     -> true | false, errorMessage
+    Window:ThemeLoad(name)                     -> true | false
+    Window:ThemeExport()                       -> token string
+    Window:ThemeImport(token, name?, opts?)    -> boolean
+    Window:ThemeImportConfirm() /
+        ThemeImportRevert()                    -> boolean (preview pending)
+    MoonLib:CopyToClipboard(text)              -> boolean
+    MoonLib:GetClipboard()                     -> clipboard value | nil
+    MoonLib:Help(topic?)                       -> boolean (topic found)
+
+    Window:Announce(...) / AnnounceInfo(...) / AnnounceSuccess(...) /
+        AnnounceWarn(...) / AnnounceError(...) / AnnounceCustom(...)
+        -> toast Frame | nil (e.g. if suppressed). Coalesced calls can
+           return the existing Frame. An action callback receives no args.
+    Window:AnnounceProgress(title, message?)  -> progress-toast handle | nil
+        h:SetValue(number)                     -> clamped number (0..1)
+        h:GetValue()                           -> number
+        h:SetMessage(text) / h:Done(text?)    -> true
+        Done schedules this TOAST to dismiss after four seconds; it is
+        different from a Tab:CreateProgress row.
+    Window:GetAnnounceHistory()                -> copied array of entries
+    Window:SetAnnounceBaseColor(bool) /
+        PauseAnnouncements(bool)              -> resulting boolean state
+    Window:GetAnnounceBaseColor() /
+        GetPausedAnnouncements()              -> boolean
+    Window:SetAnnounceSound(state, idOrNil) /
+        SetAnnounceCustomIcon(imageOrNil)      -> true if accepted, else false
+    Window:GetAnnounceSound(state)             -> sound identifier | nil
+    Window:GetAnnounceCustomIcon()             -> image identifier | nil
+
+    DETAILED FEATURE REFERENCE
+    ==========================
 
     CUSTOM THEMES  (NEW)
 
         MoonLib:CreateWindow(title, windowImage, theme)
             Optional third argument. Only the keys present in `theme`
-            are applied; everything not in the table keeps its default.
+            are applied; everything not in the table keeps its current value.
 
         Window:SetTheme(theme)
             Applies a theme table at any time. Same rule: keys present
@@ -299,7 +680,7 @@
             true (Errors always show). Returns the new state.
 
         Any element / the toast body also accepts a trailing options
-        table with sounds and a tooltip (see ELEMENT HANDLES below):
+        table with sounds and a tooltip (see COMMON ELEMENT OPTIONS above):
             { ClickSound = "rbxassetid://123", HoverSound = ...,
               UnhoverSound = ..., Tooltip = "hint" }
             Window:Announce({ ..., Sound = id })       one-off sound when
@@ -385,6 +766,16 @@
             button:SetOrder(number) / SetEnabled(bool) / IsEnabled()
             button:SetVisible(bool) / Destroy()
 
+            Return values: CreateNewToolbar / CreateButton -> handle | nil;
+            toolbar:SetShownState / SetVisibleState -> resulting shown state;
+            IsVisible / IsCollapsed -> boolean; SetCollapsed -> resulting
+            collapsed state (false also means expanded); SetLength -> success
+            boolean; GetLength -> requested number. Destroy / RemoveToolbar
+            -> success boolean. Button GetName/GetDescription -> string;
+            GetIcon -> configured image/glyph | -1 | nil. Button SetEnabled /
+            SetVisible -> resulting state; the other button setters and
+            Destroy -> success boolean. Button callback: function(), no args.
+
         Window:SetSize(UDim2)          Window:SetPosition(UDim2)
         Window:SetVisible(bool)        Window:IsVisible()
         Window:SetStateKeybind(Enum.KeyCode)
@@ -451,29 +842,6 @@
             and working upward; items scrolled off the visible area
             land instantly. "None" disables the animation completely.
 
-        Window:SetOuterColorAnimation(ColorSequence, AnimationType, options?)
-        Window:GetOuterColorAnimation() | Window:GetOuterColorAnimationSpeed()
-            Animates the window's outer border (the UIStroke on the
-            frame). While active, the stroke wears `ColorSequence` as a
-            UIGradient. "Wave" rotates that gradient around the frame
-            (the colors sweep along the outline); "Heartbeat" keeps the
-            gradient static and double-thumps Transparency/Thickness in
-            a lub-dub rhythm. Rest is a fully visible stroke at the
-            configured Thickness; each beat surges Transparency to
-            opaque and adds a fixed +1.6 px on top of it. `options` is a table:
-            { Speed = Hz, Thickness = px } -- Speed is the cycle rate
-            in Hz (default 1, must be a positive finite number);
-            Thickness is the base stroke width in pixels -- Wave keeps
-            it static, Heartbeat surges from it by 1.6px and returns
-            to it (defaults to the static window stroke's thickness,
-            1px). Passing nil (or AnimationType "None"/"Off"/
-            "Disabled") stops the animation and restores the static
-            BrightBorder stroke (color, 1px, 0.45 transparency).
-            GetOuterColorAnimation() returns { ColorSequence=,
-            AnimationType=, Speed=, Thickness= } or nil while off;
-            GetOuterColorAnimationSpeed() returns the configured rate
-            (default 1).
-
         Window:SetWindowScale(number 0.5-2)  Window:GetWindowScale()
             Zooms the whole window (pivots at its center).
 
@@ -498,8 +866,8 @@
             GetOuterColorAnimation() returns { ColorSequence=,
             AnimationType=, Speed=, Thickness= } or nil while off;
             GetOuterColorAnimationSpeed() returns the configured rate
-            (default 1). While active, the setting is live-only (like
-            tab transitions): it is not part of theme snapshots.
+            (default 1). Tab transition and border-animation settings
+            are included in theme snapshots.
 
         Window:GetAnnounceHistory()
             Returns a copy of every announcement fired this session:
@@ -527,184 +895,6 @@
         a bad argument or internal failure reports through
         Window:AnnounceError (plus the console buffer) and returns
         nil -- your script never hard-crashes on a widget.
-
-    TAB ELEMENTS (all take a trailing LayoutOrder)
-
-        Tab:CreateLabel(text, order, color?, options?)
-        Tab:CreateHeader(title, subtitle?, order?, options?)
-        Tab:CreateInfoCard(title, description, accentColor?, order?, options?)
-        Tab:CreateStatCard(title, value, accentColor?, order?, options?)
-        Tab:CreateButton(text, callback, customColor?, order?, options?)
-        Tab:CreateDangerButton(text, callback, order?, options?)
-            Two-step destructive button: first click ARMS it (turns
-            red, "click again to confirm"); second click within 3s
-            fires. Timeout or a successful fire unarms it.
-        Tab:CreateToggle(text, default, callback, order?, customColor?, options?)
-        Tab:CreateSlider(text, defaultState, callback, defaultValue,
-            minimum, maximum, order?, customColor?, options?)
-        Tab:CreateTextbox(text, placeholder, callback, order?, customColor?,
-            defaultValue?, options?)
-        Tab:CreateDropdown(text, options, callback, order?, customColor?,
-            multiSelect?, elementOptions?)
-        Tab:CreateKeybind(text, defaultKey?, callback?, order?, options?)
-            Click-to-capture key binding row. Click the bind chip to
-            enter "Press a key..." mode; the next non-modifier
-            KeyCode press binds it (Escape, or clicking the chip
-            again, cancels). The × button (or :SetKey(nil)) unbinds.
-            KeyCode values only (Enum.KeyCode); anything else is
-            rejected with a warning. callback(newKey | nil) fires on
-            every change, including unbinds.
-               -> :GetKey()  :SetKey(keyOrNil, callCallback?)
-                  :IsEnabled()  :SetEnabled(bool)  (dimmed + capture
-                  swallowed while disabled)
-                  :SetBinding(keyOrNil, callCallback?)  alias of :SetKey
-                  :Destroy()
-        Tab:CreateColorPicker(text, defaultColor?, callback?, order?, options?)
-            Color3 row: title plus hex readout and a swatch. Clicking
-            either opens a modal HSV picker (saturation/value panel
-            + hue bar). Edits inside the modal stay PENDING: the row,
-            GetValue() and the callback are untouched until Done is
-            pressed, which applies the color and fires callback(color)
-            exactly once. Cancel closes and discards the pending edit.
-            The modal ONLY closes via Done or Cancel (backdrop clicks
-            and Escape do nothing; the × button is hidden).
-            defaultColor may be a Color3 or '#RRGGBB' (set at creation)
-            and :SetValue takes a Color3 or '#RRGGBB' too. Achromatic
-            colors keep the panel's hue (an HSV panel cannot encode
-            hue at zero saturation/value, so it is tracked separately).
-               -> :GetValue()  :SetValue(colorOrHex, callCallback?)
-                  :SetColor(colorOrHex, callCallback?)  alias of :SetValue
-                  :IsEnabled()  :SetEnabled(bool)  (dimmed + ignored
-                  while disabled)
-                  :Destroy()
-        Tab:CreateKeybindRecorder(text, defaultKey?, callback?, order?, options?)
-            Full recorder variant of CreateKeybind. Clicking the chip
-            opens a modal with the candidate key shown big. The next
-            non-modifier KeyCode press sets the candidate (Escape,
-            game-processed keys and bare modifiers are skipped); Save
-            applies it and fires callback(key|nil) once; Clear empties
-            the candidate (Save then unbinds); the × / Escape /
-            Cancel / backdrop discards it. :SetKey applies directly
-            outside the modal.
-               -> :GetKey()  :SetKey(keyOrNil, callCallback?)
-                  :SetBinding(keyOrNil, callCallback?)  alias of :SetKey
-                  :IsEnabled()  :SetEnabled(bool)  (dimmed + ignored
-                  while disabled)
-                  :Destroy()
-        Tab:CreateNumberInput(text, defaultValue?, callback?, order?, options?)
-            Stepper row: - / + buttons on the right of a clickable,
-            directly editable value box (mono font). Options:
-            Min = -inf, Max = inf (auto-swaps if reversed),
-            Step = 1 (values snap to the step grid),
-            Unit = "" (shown after the value, stripped when parsing),
-            Decimals = digits after the point (default derived from
-            Step). callback(value) fires on button presses and valid
-            box edits (FocusLost); invalid text reverts silently.
-               -> :GetValue()  :SetValue(v, callCallback?)
-                  :Increment()  :Decrement()
-                  :IsEnabled()  :SetEnabled(bool)  :Destroy()
-        Tab:CreateCopyButton(text, value, callback?, order?, options?)
-            Mono readout plus a COPY chip (clicking the readout copies
-            too). value may be a string/number literal or a function
-            returning one -- resolved fresh at copy time, handy for
-            tokens/IDs that change. The chip flashes COPIED/FAILED and
-            callback(text, copied) fires after each attempt (copied is
-            false outside executors; CopyToClipboard never errors).
-               -> :GetValue()  :SetValue(valueOrFn)
-                  :GetText() alias of :GetValue()  :SetText alias of :SetValue
-                  :Copy()  :IsEnabled()  :SetEnabled(bool)  :Destroy()
-        Tab:CreateGradientPicker(text, defaultColorSequence?, callback?, order?, options?)
-            Row with a live gradient preview; clicking it opens a
-            modal editor: a draggable gradient bar (up to 10 stops),
-            inline HSV panel + hue bar for the selected stop, Add/
-            Remove buttons. The two end stops (t = 0 and t = 1) are
-            PINNED: they can only be recolored, never moved or deleted
-            (Remove is a no-op while an end stop is selected). Edits
-            stay pending: the row, GetValue() and the callback are
-            untouched until Done, which applies the sequence and fires
-            callback(sequence) exactly once. Cancel discards the
-            pending edits. The modal ONLY closes via Done/Cancel.
-               -> :GetValue()  :SetValue(sequence, callCallback?)
-                  :IsEnabled()  :SetEnabled(bool)  :Destroy()
-        Tab:CreateAnnouncement(title, message, state, order?, color?, icon?,
-            options?)
-        Tab:CreateProgress(title, subtitle?, order?, customColor?, lifetime?,
-            options?)
-            Labeled async status row with an animated bar.
-            -> :SetValue(0-1) :SetSubtitle(s) :GetValue()
-               :SetIndeterminate(bool)  -- shimmer for unbounded tasks
-               :Done(finalText?)        -- full bar, success green
-               :Destroy()               -- remove the row immediately
-               lifetime = seconds until the row removes itself
-                         (0/nil = stays until Done or :Destroy())
-
-        EVERY element accepts a trailing `options` table:
-            { ClickSound = "rbxassetid://123",
-              HoverSound = ...,  UnhoverSound = ...,
-              Tooltip = "shown while hovered" }
-            ClickSound fires on press (GuiButtons use their click event;
-            passive elements use an InputBegan filter so any row press
-            works). Sounds are pcall-guarded — bad ids are silent, never
-            errors. Tooltip renders a floating canvas bubble with internal
-            text padding and an accent-derived bar along its bottom edge
-            (Theme.Blue — the same color the card accent bar uses;
-            adjusted automatically only if it is too close to the panel
-            background to be seen)
-            The tooltip is a two-level structure: tooltipUI (MoonTooltip,
-            the face -- window-body-derived background + UICorner + stroke)
-            holds the Text label directly (crisp anti-aliasing) and a
-            CanvasGroup carrying a clone of the same UICorner; the
-            group only wraps the accent bar so it is cut by the
-            rounded silhouette (CanvasGroup re-renders children, which
-            would fog text drawn inside it). Anchored above the
-            element's top-right corner at the window level (never
-            clipped by cards/pages; flips below the element when there
-            is no room above). The tooltip keeps a 20px margin from
-            the window's left/right edges so it never sits at -- or
-            past -- the extreme frame edge.
-
-    ELEMENT HANDLES  (2.34)
-
-        Every element creator returns a handle table. Basic elements
-        used to return the raw instance; they now return:
-
-            handle.Frame              the backing instance
-
-            :SetText(text)            the element's primary text label
-                                        (StatCard targets the VALUE,
-                                         Label/Header/Button their own)
-            :GetText()
-
-            :SetEnabled(bool)         dims the row (~55% on backgrounds,
-                                        ~50% on text) and swallows the
-                                        primary callback while disabled
-            :IsEnabled()
-            :SetVisible(bool)         :IsVisible()
-            :Destroy()
-
-            :SetClickSound(idOrNil)   :GetClickSound()
-            :SetHoverSound(idOrNil)   :GetHoverSound()
-            :SetUnhoverSound(idOrNil) :GetUnhoverSound()
-            :SetTooltip(textOrNil)    :GetTooltip()
-
-        Toggle/Slider/Textbox/Dropdown/Progress/DangerButton/
-        Announcement keep their existing methods and gain the same
-        four sound methods + SetTooltip on top.
-
-        Sound ids accept "rbxassetid://123", "123", 123, or any string
-        normalizeImage understands. nil clears the sound.
-
-        MoonLib:CopyToClipboard(text)   executor-safe, pcall-guarded
-        MoonLib:GetClipboard()          read back (nil outside executors)
-            Resolves common clipboard aliases in the script environment,
-            _G and getgenv(), including setclipboard, toclipboard,
-            set_clipboard, SetClipboard, syn.write_clipboard and
-            Clipboard.set. setrbxclipboard is a last resort and may not
-            copy plain text to the system clipboard on every executor.
-            CopyToClipboard returns false when no clipboard API exists
-            (plain Roblox / Studio modules) instead of erroring, so it
-            can be called unconditionally from anywhere, including
-            inside other modules.
 
     NOTES
 
@@ -904,10 +1094,10 @@ local helpEntries = {
     Elements = {
         "ALL element creators take a trailing options table:",
         "   { ClickSound=, HoverSound=, UnhoverSound=, Tooltip= }  (sounds are pcall-guarded)",
-        "EVERY element returns a handle:",
+        "Every element returns a handle (or nil on construction failure):",
         "   :SetClickSound(id) :GetClickSound()  :SetHoverSound(id) :GetHoverSound()",
         "   :SetUnhoverSound(id) :GetUnhoverSound()  :SetTooltip(text) :GetTooltip()  :Destroy()",
-        "   handle.Frame is the backing instance",
+        "   handle.Frame is the backing instance, except for announcement banners",
         "Basic elements (Label/Header/InfoCard/StatCard/Button/DangerButton) also get:",
         "   :SetText(text) :GetText()  -- StatCard targets the VALUE label",
         "   :SetEnabled(bool) :IsEnabled() -- disabled = dimmed + callback swallowed",
@@ -916,19 +1106,20 @@ local helpEntries = {
         "Tab:CreateHeader(title, subtitle?, order?, options?)",
         "Tab:CreateInfoCard(title, description, accentColor?, order?, options?)",
         "Tab:CreateStatCard(title, value, accentColor?, order?, options?)",
-        "Tab:CreateButton(text, callback, customColor?, order?, options?)",
+        "Tab:CreateButton(text, callback, customColor?, order?, options?) -- callback()",
         "Tab:CreateDangerButton(text, callback, order?, options?) -- two-click confirm (red)",
         "Tab:CreateProgress(title, subtitle?, order?, color?, lifetime?, options?) -- async bar:",
         "   -> :SetValue(0-1) :SetIndeterminate(bool) :Done(text?) :Destroy()",
         "   lifetime = seconds until the row removes itself (0 = stays)",
-        "Tab:CreateToggle(text, default, callback, order?, customColor?, options?)",
+        "Tab:CreateToggle(text, default, callback, order?, customColor?, options?) -- callback(enabled)",
         "   -> :GetValue() :SetValue(v, callCallback) :Toggle() :Destroy()",
         "Tab:CreateSlider(text, defaultState, callback, defaultValue, min, max,",
-        "   order?, customColor?, options?)",
+        "   order?, customColor?, options?) -- callback(enabled, value)",
         "   -> :GetValue() :IsEnabled() :SetValue(v, callCallback)",
         "      :SetEnabled(v, callCallback) :Destroy()",
         "Tab:CreateTextbox(text, placeholder, callback, order?, customColor?,",
-        "   defaultValue?, options?) -> :GetValue() :SetValue(v, callCallback)",
+        "   defaultValue?, options?) -- callback(text, enterPressed)",
+        "   -> :GetValue() :SetValue(v, callCallback)",
         "      :Clear(callCallback) :SetPlaceholder(p) :Focus() :Destroy()",
         "Tab:CreateKeybind(text, defaultKey?, callback?, order?, options?)",
         "   Click chip -> 'Press a key' capture; Escape/click cancels; modifier keys skipped",
@@ -958,7 +1149,10 @@ local helpEntries = {
         "   -> :GetKey() :SetKey(keyOrNil, callCallback) :SetBinding alias",
         "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(key|nil) on Save",
         "Tab:CreateDropdown(text, options|function, callback, order?, customColor?,",
-        "   multiSelect?, elementOptions?) -> :GetValue() :GetIds() :GetSelection() :GetMode()",
+        "   multiSelect?, elementOptions?) -> dropdown handle (or nil on failure)",
+        "   SINGLE callback(value, id); MULTI callback(values, ids). Value FIRST; id is the source table key.",
+        "   GetValue/GetIds return scalars (single) or arrays (multi); GetSelection returns both arrays.",
+        "   -> :GetValue() :GetIds() :GetSelection() :GetMode()",
         "   :SetOpen(b) :IsOpen() :Clear(callCallback) :SetValue(v, callCallback)",
         "   :Refresh(newOptions?, callCallback?) :SetOptions :GetOptions",
         "   :SetRefreshOnOpen(b) :GetSource() :Destroy()",
@@ -7491,7 +7685,7 @@ local function createWindowImpl(title, windowImage, theme)
             --   :Destroy()            force-remove this row right now
             --   lifetime (param)      seconds until the row removes
             --                         itself; 0/nil = stays until
-            --                         you destroy it or it's Done
+            --                         you destroy it (Done does not remove it)
             local accent = customColor or Theme.Blue
             local lifetimeSeconds = tonumber(lifetime) or 0
             local lifetimeCreatedAt = os.clock()
