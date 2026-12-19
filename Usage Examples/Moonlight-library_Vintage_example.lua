@@ -856,6 +856,11 @@ Latest:CreateNumberInput("Playback speed", 1, function(v)
     print("[MoonLib demo] playback speed:", v)
 end, 3, { Min = 0.25, Max = 4, Step = 0.25, Decimals = 2 })
 
+-- One visible choice at a time; arrows wrap and report the selected value.
+Latest:CreateOptionSelector("Difficulty", { "Easy", "Normal", "Hard" }, function(value, index)
+    print("[MoonLib demo] difficulty:", value, index)
+end, 3.5, { Default = "Normal", Tooltip = "Use the arrows to change difficulty" })
+
 Latest:CreateCopyButton("Server ID (literal)", "401-399-8821", function(text, ok)
     print("[MoonLib demo] copied:", text, "->", ok)
 end, 4)
