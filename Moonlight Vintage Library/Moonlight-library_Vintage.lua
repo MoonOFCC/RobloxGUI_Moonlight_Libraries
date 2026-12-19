@@ -240,6 +240,27 @@
         h:Destroy()                     -> true
         SetValue(..., true) fires only if the snapped value changed.
 
+    OPTION SELECTOR
+
+    Tab:CreateOptionSelector(text, choices, callback?, order?, options?)
+        -> option-selector handle | nil
+        choices: array of strings/numbers (displayed and returned as strings).
+        Callback: function(value, index) -- string | nil, 1-based index | nil.
+        Arrow clicks fire when the selected index changes. Arrows wrap by
+        default; options: { Default = value, Loop = false, EmptyText = "...",
+                           Tooltip = ... }. Invalid Default selects the first.
+        h:GetValue() / h:GetIndex()     -> selected string / index, or nil
+        h:GetOptions()                  -> fresh array of strings
+        h:SetValue(value, fire?)        -> boolean; selects first matching value
+        h:SetIndex(index, fire?)        -> boolean; 1-based integer index
+        h:SetOptions(choices, fire?)    -> boolean; keeps current value if present,
+                                           otherwise selects first or nil
+        h:Next() / h:Previous()         -> resulting value, index; fire on change
+        h:IsEnabled() / h:SetEnabled(bool) -> boolean
+        h:Destroy()                     -> true
+        Setters fire only when fire == true and selection changes. Empty or
+        single-item selectors never fire for an arrow press.
+
     COPY BUTTON
 
     Tab:CreateCopyButton(text, valueOrFunction, callback?, order?, options?)
@@ -1134,6 +1155,12 @@ local helpEntries = {
         "      Unit=, Decimals= }; snaps to the step grid, clamps to [Min, Max]",
         "   -> :GetValue() :SetValue(v, callCallback) :Increment() :Decrement()",
         "      :IsEnabled() :SetEnabled(bool) :Destroy()  -- callback(value) on change",
+        "Tab:CreateOptionSelector(text, choices, callback?, order?, options?)",
+        "   Left/right cycle through a string/number array; callback(value, index)",
+        "   options = { Default=, Loop=false, EmptyText=, Tooltip= }",
+        "   -> :GetValue() :GetIndex() :GetOptions() :SetValue(v, fire?)",
+        "      :SetIndex(i, fire?) :SetOptions(choices, fire?) :Next() :Previous()",
+        "      :IsEnabled() :SetEnabled(bool) :Destroy()",
         "Tab:CreateCopyButton(text, value, callback?, order?, options?)",
         "   Mono readout + COPY chip (readout click also copies). value may be a literal",
         "      or function() -> string, resolved fresh at copy time",
@@ -9980,6 +10007,192 @@ local function createWindowImpl(title, windowImage, theme)
             return NumberInputObject
         end
 
+        -- ===== Single-choice arrow selector =====
+        function Tab:CreateOptionSelector(text, choices, callback, itemOrder, options)
+            options = resolveOptions(options)
+
+            local function copyChoices(input)
+                if type(input) ~= "table" then return nil end
+                local count = 0
+                for key in pairs(input) do
+                    if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
+                        return nil
+                    end
+                    count = count + 1
+                end
+                local result = {}
+                for i = 1, count do
+                    local v = input[i]
+                    if type(v) ~= "string" and type(v) ~= "number" then
+                        return nil
+                    end
+                    result[i] = tostring(v)
+                end
+                return result
+            end
+
+            local values = copyChoices(choices)
+            if not values then error("CreateOptionSelector choices must be an array of strings or numbers") end
+            local selected = (#values > 0) and 1 or nil
+            if options.Default ~= nil then
+                for i, v in ipairs(values) do
+                    if v == tostring(options.Default) then selected = i; break end
+                end
+            end
+            local loop = options.Loop ~= false
+            local emptyText = tostring(options.EmptyText or "—")
+            local enabled, destroyed = true, false
+
+            local Row = create("Frame", {
+                Name = "OptionSelector", Parent = Page, BackgroundColor3 = Theme.Card,
+                BorderSizePixel = 0, Size = UDim2.new(1, -8, 0, 48),
+                LayoutOrder = itemOrder or 0, ZIndex = 7,
+            })
+            addCorner(Row, 9)
+            addStroke(Row, Theme.ElementStroke, 1, 0.35)
+            local TitleLabel = create("TextLabel", {
+                Name = "Title", Parent = Row, BackgroundTransparency = 1,
+                Position = UDim2.new(0, 16, 0, 0), Size = UDim2.new(1, -232, 1, 0),
+                Font = Enum.Font.GothamBold, Text = tostring(text), TextColor3 = Theme.Text,
+                TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 8,
+            })
+            local function makeArrow(name, glyph, offset)
+                local button = create("TextButton", {
+                    Name = name, Parent = Row, BackgroundColor3 = Theme.Secondary,
+                    BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, offset, 0.5, 0), Size = UDim2.new(0, 30, 0, 30),
+                    Font = Enum.Font.GothamBold, Text = glyph, TextColor3 = Theme.Text,
+                    TextSize = 17, AutoButtonColor = false, ZIndex = 8,
+                })
+                addCorner(button, 8)
+                return button
+            end
+            local PreviousButton = makeArrow("Previous", "‹", -176)
+            local ValueLabel = create("TextLabel", {
+                Name = "Value", Parent = Row, BackgroundColor3 = Theme.Secondary,
+                BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.new(1, -48, 0.5, 0), Size = UDim2.new(0, 122, 0, 30),
+                Font = Enum.Font.Code, Text = "", TextColor3 = Theme.Text, TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 8,
+            })
+            addCorner(ValueLabel, 8)
+            addStroke(ValueLabel, Theme.ElementStroke, 1, 0.4)
+            trackSecondarySurface(ValueLabel)
+            local NextButton = makeArrow("Next", "›", -12)
+
+            local function render()
+                ValueLabel.Text = selected and values[selected] or emptyText
+                TitleLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                ValueLabel.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                PreviousButton.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                NextButton.TextColor3 = enabled and Theme.Text or Theme.MutedText
+                ValueLabel.BackgroundTransparency = enabled and 0 or 0.45
+                PreviousButton.BackgroundTransparency = enabled and 0 or 0.45
+                NextButton.BackgroundTransparency = enabled and 0 or 0.45
+            end
+            local function commit(index, fire)
+                local changed = selected ~= index
+                selected = index
+                render()
+                if changed and fire and callback then
+                    pcallCallback(callback, selected and values[selected] or nil, selected)
+                end
+                return true
+            end
+            local function move(delta)
+                if destroyed or not enabled or #values <= 1 or not selected then
+                    return selected and values[selected] or nil, selected
+                end
+                local index = selected + delta
+                if loop then
+                    index = ((index - 1) % #values) + 1
+                else
+                    index = math.clamp(index, 1, #values)
+                end
+                commit(index, true)
+                return selected and values[selected] or nil, selected
+            end
+            PreviousButton.MouseButton1Click:Connect(function() move(-1) end)
+            NextButton.MouseButton1Click:Connect(function() move(1) end)
+            for _, button in ipairs({ PreviousButton, NextButton }) do
+                local hover = trackHover(button, function(hovered)
+                    button.BackgroundColor3 = hovered and hoverColorFor(Theme.Secondary) or Theme.Secondary
+                end)
+                button.MouseEnter:Connect(function()
+                    hover.hovered = true
+                    makeTween(button, 0.12, { BackgroundColor3 = hoverColorFor(Theme.Secondary) })
+                end)
+                button.MouseLeave:Connect(function()
+                    hover.hovered = false
+                    makeTween(button, 0.12, { BackgroundColor3 = Theme.Secondary })
+                end)
+            end
+
+            local Selector = { Frame = Row }
+            function Selector:GetValue() return selected and values[selected] or nil end
+            function Selector:GetIndex() return selected end
+            function Selector:GetOptions()
+                local copy = {}
+                for i, v in ipairs(values) do copy[i] = v end
+                return copy
+            end
+            function Selector:SetIndex(index, fire)
+                if destroyed or type(index) ~= "number" or index ~= index
+                    or index == math.huge or index == -math.huge
+                    or index ~= math.floor(index) or index < 1 or index > #values then return false end
+                return commit(index, fire == true)
+            end
+            function Selector:SetValue(value, fire)
+                if destroyed or (type(value) ~= "string" and type(value) ~= "number") then return false end
+                for i, v in ipairs(values) do
+                    if v == tostring(value) then return commit(i, fire == true) end
+                end
+                return false
+            end
+            function Selector:SetOptions(newChoices, fire)
+                if destroyed then return false end
+                local newValues = copyChoices(newChoices)
+                if not newValues then return false end
+                local oldValue = selected and values[selected] or nil
+                local oldIndex = selected
+                values = newValues
+                selected = #values > 0 and 1 or nil
+                if oldValue ~= nil then
+                    for i, v in ipairs(values) do
+                        if v == oldValue then selected = i; break end
+                    end
+                end
+                render()
+                local newValue = selected and values[selected] or nil
+                if fire == true and callback and (newValue ~= oldValue or selected ~= oldIndex) then
+                    pcallCallback(callback, newValue, selected)
+                end
+                return true
+            end
+            function Selector:Next() return move(1) end
+            function Selector:Previous() return move(-1) end
+            function Selector:IsEnabled() return enabled and not destroyed end
+            function Selector:SetEnabled(value)
+                if destroyed then return false end
+                enabled = value == true
+                render()
+                return enabled
+            end
+            function Selector:Destroy()
+                if destroyed then return true end
+                destroyed = true
+                pcall(function() if self._tooltip then self._tooltip:Destroy() end end)
+                Row:Destroy()
+                return true
+            end
+            attachElementOptions(Selector, Row, PreviousButton, { PreviousButton, NextButton }, options)
+            render()
+            finish(Row)
+            return Selector
+        end
+
         -- ===== Copyable readout element =====
         -- A row with a mono readout and a COPY chip (the value itself is
         -- also clickable). The value can be a literal (string|number)
@@ -11874,7 +12087,7 @@ local function createWindowImpl(title, windowImage, theme)
                 "CreateButton", "CreateDangerButton", "CreateProgress", "CreateToggle",
                 "CreateSlider", "CreateTextbox", "CreateKeybind", "CreateDropdown",
                 "CreateAnnouncement", "CreateColorPicker", "CreateKeybindRecorder",
-                "CreateNumberInput", "CreateCopyButton", "CreateGradientPicker",
+                "CreateNumberInput", "CreateOptionSelector", "CreateCopyButton", "CreateGradientPicker",
             }
 
             for _, name in ipairs(guarded) do
